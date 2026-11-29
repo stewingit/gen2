@@ -266,12 +266,12 @@ N['gen2/Stewfield/utility/persistenceSettings'] = Runtime.module(N['gen2/Stewfie
 	return (function(...)local ae,af,ag,ah,ai,aj=ac(ab.
 		Parent.variables),ac(ab.Parent.filesystem),ac(ab.Parent.persistencePaths),ac(ab.Parent.persistenceWrite),ac(ab.Parent.
 			enums),{}type SettingsWindow={settings:{toggleKeybind:EnumItem,mouseOverride:boolean,keepOnScreen:boolean,welcomeToast:
-			boolean,haptics:boolean,showProfile:boolean,rememberTab:boolean,lastTab:string?},tabKey:string?}type DecodedSettings={toggleKeybind:{[number]:unknown}?,mouseOverride:
-			unknown?,keepOnScreen:unknown?,welcomeToast:unknown?,haptics:unknown?,showProfile:unknown?,rememberTab:unknown?,lastTabs:unknown?}function aj.getSettingsPath()
+			boolean,haptics:boolean,showProfile:boolean,rememberTab:boolean,searchMode:string,lastTab:string?},tabKey:string?}type DecodedSettings={toggleKeybind:{[number]:unknown}?,mouseOverride:
+			unknown?,keepOnScreen:unknown?,welcomeToast:unknown?,haptics:unknown?,showProfile:unknown?,rememberTab:unknown?,searchMode:unknown?,lastTabs:unknown?}function aj.getSettingsPath()
 			:(string,string)return ag.getSettingsPath()end function aj.saveSettings(ak:SettingsWindow):boolean local al,am=aj.
 			getSettingsPath()local b:{[string]:unknown}={toggleKeybind={tostring(ak.settings.toggleKeybind.EnumType),ak.settings.
 				toggleKeybind.Value}::{unknown},mouseOverride=ak.settings.mouseOverride,keepOnScreen=ak.settings.keepOnScreen,
-				welcomeToast=ak.settings.welcomeToast,haptics=ak.settings.haptics,showProfile=ak.settings.showProfile,rememberTab=ak.settings.rememberTab}local lt={}pcall(function()if af.isfile(am)then local d=ae.httpService:JSONDecode(af.readfile(am))if type(d)=='table'and type(d.lastTabs)=='table'then lt=d.lastTabs end end end)if ak.tabKey then lt[ak.tabKey]=ak.settings.lastTab end b.lastTabs=lt local c,d=pcall(ae
+				welcomeToast=ak.settings.welcomeToast,haptics=ak.settings.haptics,showProfile=ak.settings.showProfile,rememberTab=ak.settings.rememberTab,searchMode=ak.settings.searchMode}local lt={}pcall(function()if af.isfile(am)then local d=ae.httpService:JSONDecode(af.readfile(am))if type(d)=='table'and type(d.lastTabs)=='table'then lt=d.lastTabs end end end)if ak.tabKey then lt[ak.tabKey]=ak.settings.lastTab end b.lastTabs=lt local c,d=pcall(ae
 				.httpService.JSONEncode,ae.httpService,b)if not c then return false end local e=pcall(ah.write,al,am,d)if not e then
 				return false end return true end local function ak(al:string):(DecodedSettings?,string?)local am=false pcall(function()
 				am=af.isfile(al)end)if not am then return nil,nil end local b,c=pcall(af.readfile,al)if not b or type(c)~='string'then
@@ -283,7 +283,7 @@ N['gen2/Stewfield/utility/persistenceSettings'] = Runtime.module(N['gen2/Stewfie
 								toggleKeybind=f end end end)end if type(c.mouseOverride)=='boolean'then al.settings.mouseOverride=c.mouseOverride end if
 					type(c.keepOnScreen)=='boolean'then al.settings.keepOnScreen=c.keepOnScreen end if type(c.welcomeToast)=='boolean'then
 					al.settings.welcomeToast=c.welcomeToast end if type(c.haptics)=='boolean'then al.settings.haptics=c.haptics end if type(
-					c.showProfile)=='boolean'then al.settings.showProfile=c.showProfile end if type(c.rememberTab)=='boolean'then al.settings.rememberTab=c.rememberTab end if al.tabKey and type(c.lastTabs)=='table'and type(c.lastTabs[al.tabKey])=='string'then al.settings.lastTab=c.lastTabs[al.tabKey]end return true end return aj 
+					c.showProfile)=='boolean'then al.settings.showProfile=c.showProfile end if type(c.rememberTab)=='boolean'then al.settings.rememberTab=c.rememberTab end if c.searchMode=='Search elements'or c.searchMode=='Search tabs'then al.settings.searchMode=c.searchMode end if al.tabKey and type(c.lastTabs)=='table'and type(c.lastTabs[al.tabKey])=='string'then al.settings.lastTab=c.lastTabs[al.tabKey]end return true end return aj 
 	end)()
 
 end)
@@ -1334,7 +1334,7 @@ N['gen2/Stewfield/components/window'] = Runtime.module(N['gen2/Stewfield/compone
 				__index=function(M,N)local O=L.controls[N]return O and O.value end,__newindex=function(M,N,O)local P=L.controls[N]if not
 						P then ak.warn("Stewfield: no flag '"..tostring(N).."' to set")return end P:Set(O)end,__iter=function()local M return
 					function()local N M,N=next(L.controls,M)if M then return M,N.value end return nil end end})L.settings={toggleKeybind=
-				Enum.KeyCode.K,mouseOverride=true,keepOnScreen=true,welcomeToast=true,haptics=true,showProfile=true,rememberTab=true}L.tabKey=(L.configuration.customFolder and L.configuration.customFolder..'/'or'')..(L.configuration.fileName or L.name)WindowFrame.shell(renderer,L) L.drag=ac(ab.Parent.drag).new(L)WindowFrame.chrome(renderer,L) if L.layout.mode==
+				Enum.KeyCode.K,mouseOverride=true,keepOnScreen=true,welcomeToast=true,haptics=true,showProfile=true,rememberTab=true,searchMode='Search elements'}L.tabKey=(L.configuration.customFolder and L.configuration.customFolder..'/'or'')..(L.configuration.fileName or L.name)WindowFrame.shell(renderer,L) L.drag=ac(ab.Parent.drag).new(L)WindowFrame.chrome(renderer,L) if L.layout.mode==
 					'sidebar'then e.build(L,L.layout)e.applyWidth(L,b.railWidthFor(L.layout,L.size.X.Offset))else WindowFrame.tabStrip(renderer,L) end WindowFrame.actionBar(renderer,L) L.rfSettings=L:CreateTab{name='Stewfield Settings',customOrder=1000,
 				neglectSelector=true,forgetState=true}ac(ab.Parent.action).new(L,{name='Close',icon=ai.icons.close,order=1,callback=function()L:_confirmClose()end})L.minimiseAction=ac(ab.Parent.action).new(L,{name='Minimise',icon=ai.icons.minimise,order=4,callback=function()L:ToggleHide()end})L.settingsAction=ac(ab.Parent.action).new(L,{name='Settings',icon=ai.icons.
 				settings,order=2,linkedTab=L.rfSettings,callback=function()L.rfSettings:Select()end})d.build(L)L:_applyRailWidth()L.
@@ -1452,8 +1452,7 @@ end function h.Popup(I,J)if I.unloaded then return end return ac(ab.Parent.popup
 				callback=function(J)I.settings.haptics=J al.setEnabled(J)I:SaveSettings()end}I.rfSettings:CreateToggle{name='Remember tab',description=[[Reopens on the tab you were last on.]],value=I.settings.rememberTab,callback=function(J)I.settings.rememberTab=J if J then local K=I._lastRegularTab or I.selectedTab if K and not K.neglectSelector and type(K.name)=='string'then I.settings.lastTab=K.name end else I.settings.lastTab=nil end I:SaveSettings()end}I.rfSettings:CreateSection{name='Window'}if
 					I.layout.mode=='sidebar'and I.profile then I.rfSettings:CreateToggle{name='Show profile',description=
 					[[Shows your avatar and name at the base of the sidebar. Turn it off to keep them out of a stream or a screenshot.]],
-					value=I.settings.showProfile,callback=function(J)e.setProfileEnabled(I,J)I:SaveSettings()end}end I.rfSettings:
-				CreateToggle{name='Keep window on screen',description=
+					value=I.settings.showProfile,callback=function(J)e.setProfileEnabled(I,J)I:SaveSettings()end}end I.rfSettings:CreateDropdown{name='Search type',icon=ai.icons.search,description=[[Search elements looks through the buttons and toggles on every tab. Search tabs lists your tabs so you can jump straight to one.]],options={'Search elements','Search tabs'},value=I.settings.searchMode,callback=function(J)if J=='Search elements'or J=='Search tabs'then I.settings.searchMode=J I:SaveSettings()end end}I.rfSettings:CreateToggle{name='Keep window on screen',description=
 					[[Stops the window being dragged off the edge of the screen and lost.]],value=I.settings.keepOnScreen,callback=function(
 						J)I.settings.keepOnScreen=J I:SaveSettings()end}I.rfSettings:CreateButton{name='Reset Window Position',callback=function
 				()Animator.play(I.main,Animator.presets.Expo_0_5,{Position=UDim2.
@@ -2705,7 +2704,28 @@ N['gen2/Stewfield/components/search'] = Runtime.module(N['gen2/Stewfield/compone
 			return c.name or ''
 		end
 
+		-- 'Search tabs' mode: a hidden tab holds one button per tab. Those buttons are searched exactly like
+		-- elements are (they are borrowed into the search page and handed back on close), and clicking one
+		-- selects its tab. The hidden tab is created on first use and picks up tabs added later.
+		local function tabSearchUnits(d)
+			if not d._tabSearchTab then
+				d._tabSearchTab = d:CreateTab{name = 'Tab Search', neglectSelector = true, customOrder = 1001}
+				d._tabSearchButtons = {}
+			end
+			local hub, buttons, units = d._tabSearchTab, d._tabSearchButtons, {}
+			for _, t in d.tabs do
+				if not t.neglectSelector and t.name and not buttons[t] then
+					buttons[t] = hub:CreateButton{name = t.name, icon = t.icon, callback = function() t:Select() end}
+				end
+			end
+			for _, t in d.tabs do
+				if buttons[t] then table.insert(units, buttons[t]) end
+			end
+			return units
+		end
+
 		local function collectUnits(d)
+			if d.settings and d.settings.searchMode == 'Search tabs' then return tabSearchUnits(d) end
 			local e = {}
 			for f, g in d.tabs do
 				if g.neglectSelector then continue end
@@ -2772,6 +2792,16 @@ N['gen2/Stewfield/components/search'] = Runtime.module(N['gen2/Stewfield/compone
 			i._searchUnits = {}
 		end
 
+		-- The input fades in from fully transparent. If that fade is ever cut short or skipped the typed text
+		-- stays invisible while the search still works, so re-assert the shown value once the fade is over.
+		local function ensureInputVisible(i)
+			local box = i.searchInput
+			if not (i._searching and box and box.Parent) then return end
+			if os.clock() - (i._searchOpenedAt or 0) < ak.Time + 0.05 then return end
+			local want = Styles.Search.shown.input
+			if box.TextTransparency > want + 0.01 then box.TextTransparency = want end
+		end
+
 		function aj.open(i)
 			if i._searching or i.minimised or not i:_interactive() then return end
 			i._searching = true
@@ -2783,7 +2813,10 @@ N['gen2/Stewfield/components/search'] = Runtime.module(N['gen2/Stewfield/compone
 				if i._searching and i.layout.mode ~= 'sidebar' then i.tabList.Visible = false end
 			end)
 			i.searchPill.Visible = true
+			i._searchOpenedAt = os.clock()
+			i.searchInput.PlaceholderText = if i.settings and i.settings.searchMode == 'Search tabs' then 'Search tabs' else i._searchPlaceholder
 			SearchBar.fade(i, true, ak)
+			task.delay(ak.Time + 0.1, function() ensureInputVisible(i) end)
 			i.searchInput:CaptureFocus()
 			Animator.play(i.searchAction.iconLabel, ak, {ImageTransparency = am})
 		end
@@ -2820,8 +2853,9 @@ N['gen2/Stewfield/components/search'] = Runtime.module(N['gen2/Stewfield/compone
 		function aj.build(i)
 			i._searching = false
 			SearchBar.build(i.renderer, i)
+			i._searchPlaceholder = i.searchInput.PlaceholderText
 			i:Connect(i.searchInput:GetPropertyChangedSignal'Text', function()
-				if i._searching then filter(i, i.searchInput.Text) end
+				if i._searching then ensureInputVisible(i) filter(i, i.searchInput.Text) end
 			end)
 			i.searchAction = ai.new(i, {name = 'Search', icon = ag.icons.search, order = 3, callback = function() aj.toggle(i) end})
 			i.searchAction.isLit = function() return i._searching end
