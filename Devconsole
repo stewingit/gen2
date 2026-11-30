@@ -35,6 +35,7 @@ local CollapsedFace = use('Primitives.CollapsedFace')
 local ButtonBase = use('Primitives.ButtonBase')
 local Switch = use('Primitives.Switch')
 local LogView = use('Primitives.LogView')
+local Label = use('Primitives.Label')
 local Dialog = use('Primitives.Dialog')
 
 local LogService = game:GetService('LogService')
@@ -207,6 +208,9 @@ local function consoleShown(shown, animate)
 	reveal(scroll, {ScrollBarImageTransparency = if shown then 0.6 else 1}, animate)
 	for _, data in logs do
 		reveal(data.label, {TextTransparency = console._textTransparency}, animate)
+		if data.badge then
+			reveal(data.badge, {TextTransparency = console._textTransparency, BackgroundTransparency = if shown then 0.4 else 1}, animate)
+		end
 	end
 end
 table.insert(shownElements, {page = consoleTab, setShown = consoleShown})
@@ -288,11 +292,44 @@ local function flashCopied(label, defaultColor)
 	end)
 end
 
+-- Bottom-right 'x#' counter shown on a log line that repeated back to back.
+local function updateRepeatBadge(data)
+	if not data.badge then
+		local badge = Label.create(renderer, {
+			text = '',
+			size = UDim2.fromOffset(0, 14),
+			textSize = 11,
+			anchor = Vector2.new(1, 1),
+			position = UDim2.new(1, -3, 1, -2),
+			align = Enum.TextXAlignment.Center,
+			zIndex = 2,
+			name = 'RepeatCount',
+			textTransparency = console._textTransparency,
+		})
+		badge.TextColor3 = Color3.fromRGB(255, 255, 255)
+		badge.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+		badge.BackgroundTransparency = if console._textTransparency < 1 then 0.4 else 1
+		renderer:Create('UICorner', {CornerRadius = UDim.new(0, 4), Parent = badge})
+		renderer:Create('UIPadding', {PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 5), Parent = badge})
+		badge.Parent = data.label
+		data.badge = badge
+	end
+	data.badge.Text = 'x' .. data.count
+end
+
 local function addLog(message, messageType)
 	if not alive then return end
 	local timestamp = '[' .. os.date('%X') .. '] '
 	local cleanMsg = tostring(message)
-	local wasAtBottom = atBottom()
+
+	-- Same log as the one directly before it: count it instead of adding another line.
+	local previous = logs[#logs]
+	if previous and previous.msg == cleanMsg and previous.type == messageType then
+		previous.count += 1
+		updateRepeatBadge(previous)
+		return
+	end
+
 
 	local label = LogView.makeLine(renderer, console)
 	label.BackgroundColor3 = COPY_GREEN
@@ -326,7 +363,7 @@ local function addLog(message, messageType)
 	label.Text = filteredFinal
 	label.LayoutOrder = #logs + 1
 	label.TextTransparency = console._textTransparency
-	local data = {label = label, time = timestamp, msg = cleanMsg, color = defaultColor}
+	local data = {label = label, time = timestamp, msg = cleanMsg, color = defaultColor, type = messageType, count = 1}
 	table.insert(logs, data)
 
 	local query = searchText()
@@ -353,10 +390,6 @@ local function addLog(message, messageType)
 		end
 		lastClick = now
 	end)
-
-	if wasAtBottom then
-		task.defer(pinToBottom)
-	end
 end
 
 local buttonRow = renderer:Create('Frame', {Name = 'Buttons', Size = UDim2.new(1, Styles.Console.inset, 0, BUTTON_ROW_HEIGHT), BackgroundTransparency = 1, BorderSizePixel = 0, LayoutOrder = 2, Parent = consoleTab.tabPage})
@@ -630,10 +663,6 @@ createToggle('Click Detector Logs', false, function(s) clickDetectorLoggingEnabl
 createToggle('Auto-Copy Logs', false, function(s) autoCopyEnabled = s end)
 createToggle("3D Click-to-Select Part's", false, function(s) clickToSelectEnabled = s end)
 createToggle('Anonymise Local Username', false, function(s) filterUsername = s; updateLogs() end)
-
-local destroyElement = {tab = settingsTab, window = W, name = 'Completely Delete Console', icon = 'trash-2'}
-ButtonBase.buildFull(renderer, destroyElement, function() W.Destroy() end, {style = Styles.Button.full, press = Styles.Button.press})
-table.insert(shownElements, {page = settingsTab, setShown = function(shown, animate) cardShown(destroyElement, shown, animate) end})
 
 NavItem.build(renderer, consoleTab, layout)
 do
