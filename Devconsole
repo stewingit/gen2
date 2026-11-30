@@ -35,6 +35,7 @@ local CollapsedFace = use('Primitives.CollapsedFace')
 local ButtonBase = use('Primitives.ButtonBase')
 local Switch = use('Primitives.Switch')
 local LogView = use('Primitives.LogView')
+local Dialog = use('Primitives.Dialog')
 
 local LogService = game:GetService('LogService')
 local UserInputService = game:GetService('UserInputService')
@@ -651,6 +652,12 @@ local function tabVisual(name, tween)
 	NavItem.applyVisual(consoleTab, states[name], tween)
 end
 
+-- ===== Close confirmation =====
+local closePopup
+local function dismissClosePopup()
+	if closePopup and not closePopup._closed then closePopup:Close() end
+end
+
 local actions = {}
 local function createAction(name, icon, order, callback)
 	local action = {name = name}
@@ -686,6 +693,9 @@ local function openSearch()
 		if searching then W.tabList.Visible = false end
 	end)
 	W.searchPill.Visible = true
+	-- The box takes focus while its text is still fading in from fully transparent, and a box focused in that
+	-- state keeps typed text invisible until focus is lost and regained. Make the text visible first.
+	W.searchInput.TextTransparency = Styles.Search.shown.input
 	SearchBar.fade(W, true, SEARCH_TWEEN)
 	W.searchInput:CaptureFocus()
 	actions.Search.setLit(true)
@@ -792,6 +802,7 @@ end
 
 function W.Hide()
 	if W.animating or W.hidden then return end
+	dismissClosePopup()
 	W.animating = true
 	W.hidden = true
 	W.collapsedInteract.Visible = false
@@ -885,11 +896,57 @@ function W.ToggleHide()
 	if W.hidden then W.Show() else W.Hide() end
 end
 
-createAction('Close', Styles.Icons.close, 1, function() W.ToggleHide() end)
-createAction('Settings', Styles.Icons.settings, 2, toggleSettings)
+-- Same layout as Stewfield, left to right: minus (hides the window), search, settings, close (asks first).
+local function confirmClose()
+	if W.unloaded or W.hidden or W.animating then return end
+	if closePopup and not closePopup._closed then return end
+	local popup = {
+		title = 'Close interface?',
+		subtitle = 'This cannot be undone',
+		content = 'This destroys the window.',
+		icon = Styles.Icons.close,
+		options = {
+			{text = 'Cancel', style = 'neutral'},
+			{text = 'Destroy', style = 'danger', callback = function() task.defer(W.Destroy) end},
+		},
+		_reveal = {},
+		_connections = {},
+		_closed = false,
+	}
+	function popup:_activate(callback, text)
+		if callback then
+			task.spawn(function()
+				local ok, err = pcall(callback)
+				if not ok then addLog('-- POPUP ERROR (' .. tostring(text) .. ')\n' .. tostring(err), Enum.MessageType.MessageError) end
+			end)
+		end
+		self:Close()
+	end
+	function popup:Close()
+		if self._closed then return end
+		self._closed = true
+		for _, connection in self._connections do connection:Disconnect() end
+		self._connections = {}
+		Dialog.hide(renderer, self)
+	end
+	Dialog.build(renderer, popup)
+	table.insert(popup._connections, renderer:Connect(popup.backdrop.InputBegan, function(input)
+		local kind = input.UserInputType
+		if kind == Enum.UserInputType.MouseButton1 or kind == Enum.UserInputType.Touch then popup:Close() end
+	end))
+	table.insert(popup._connections, renderer:Connect(UserInputService.InputBegan, function(input, processed)
+		if not processed and input.KeyCode == Enum.KeyCode.Escape then popup:Close() end
+	end))
+	closePopup = popup
+	task.spawn(Dialog.show, popup)
+end
+
+createAction('Minimise', Styles.Icons.minimise, 4, function() W.ToggleHide() end)
 createAction('Search', Styles.Icons.search, 3, function()
 	if searching then closeSearch() else openSearch() end
 end)
+createAction('Settings', Styles.Icons.settings, 2, toggleSettings)
+createAction('Close', Styles.Icons.close, 1, confirmClose)
 
 -- ===== Tab click / hover =====
 renderer:Connect(consoleTab.topbarItemInteract.MouseButton1Click, function()
@@ -1012,6 +1069,7 @@ function W.Destroy()
 		pcall(function() connection:Disconnect() end)
 	end
 	table.clear(renderer.connections)
+	if closePopup and closePopup.screenGui then pcall(function() closePopup.screenGui:Destroy() end) end
 	if W.screenGui then W.screenGui:Destroy() end
 	if registry.Devconsole == W then registry.Devconsole = nil end
 end
@@ -1019,24 +1077,38 @@ end
 registry.Devconsole = W
 
 -- ===== HOOKS =====
+-- A hooked call runs on the game's own thread, which isn't allowed to touch this GUI (it lives in a protected
+-- container), and a thread spawned from there inherits that restriction. So the hook only records the call and
+-- a connection made by this script does the logging.
+local remoteQueue = {}
 if hookmetamethod then
 	local oldNamecall
 	oldNamecall = hookmetamethod(game, '__namecall', function(self, ...)
 		local method = getnamecallmethod()
 		if alive and remoteLoggingEnabled and not checkcaller() and (method == 'FireServer' or method == 'InvokeServer') then
-			local args = {...}
-			task.spawn(function()
-				local pathParts = self:GetFullName():split('.')
-				local formattedPath = 'game:GetService("' .. pathParts[1] .. '")'
-				for i = 2, #pathParts do
-					formattedPath = formattedPath .. ':WaitForChild("' .. pathParts[i] .. '")'
-				end
-				addLog(string.format('-- REMOTE EVENT\nPath: %s\nMethod: %s\nArgs: %s', formattedPath, method, serializeTable(args)), 'REMOTE')
-			end)
+			if #remoteQueue < 500 then
+				table.insert(remoteQueue, {remote = self, method = method, args = {...}})
+			end
 		end
 		return oldNamecall(self, ...)
 	end)
 end
+
+renderer:Connect(variables.runService.Heartbeat, function()
+	for _ = 1, 25 do
+		local entry = table.remove(remoteQueue, 1)
+		if not entry then return end
+		local ok, err = pcall(function()
+			local pathParts = entry.remote:GetFullName():split('.')
+			local formattedPath = 'game:GetService("' .. pathParts[1] .. '")'
+			for i = 2, #pathParts do
+				formattedPath = formattedPath .. ':WaitForChild("' .. pathParts[i] .. '")'
+			end
+			addLog(string.format('-- REMOTE EVENT\nPath: %s\nMethod: %s\nArgs: %s', formattedPath, entry.method, serializeTable(entry.args)), 'REMOTE')
+		end)
+		if not ok then warn('Devconsole: could not log a remote call: ' .. tostring(err)) end
+	end
+end)
 
 renderer:Connect(LogService.MessageOut, function(msg, msgType)
 	addLog(msg, msgType)
