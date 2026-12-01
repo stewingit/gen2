@@ -1,0 +1,2623 @@
+-- GuiInspector
+local __ok, __result = xpcall(function()
+local ENGINE_URL = 'https://raw.githubusercontent.com/stewingit/gen2/refs/heads/main/Engine'
+
+local registry = (getgenv and getgenv()) or shared
+if type(registry.GuiInspector) == 'table' and registry.GuiInspector.Destroy then
+	pcall(registry.GuiInspector.Destroy)
+end
+
+local Engine = registry.StewfieldEngine
+if not Engine then
+	local canGet, httpGet = pcall(function() return game.HttpGet end)
+	assert(loadstring and canGet and httpGet, 'GuiInspector: the Engine script is not loaded and this environment cannot download it (load Engine first)')
+	Engine = loadstring(game:HttpGet(ENGINE_URL))()
+end
+
+local Runtime, Root = Engine.runtime, Engine.root
+local function use(path)
+	local node = Root
+	for part in string.gmatch(path, '[^%.]+') do node = node[part] end
+	return Runtime.require(node)
+end
+
+local Animator = use('Core.Animator')
+local Styles = use('Core.StyleRegistry')
+local ThemeManager = use('Core.ThemeManager')
+local Renderer = use('Core.Renderer')
+local Icons = use('Core.AssetManager.icons')
+local layouts = use('Core.LayoutManager.layouts')
+local variables = use('Core.StateManager.variables')
+local WindowFrame = use('Primitives.WindowFrame')
+local IconButton = use('Primitives.IconButton')
+local NavItem = use('Primitives.NavItem')
+local Page = use('Primitives.Page')
+local CollapsedFace = use('Primitives.CollapsedFace')
+local ButtonBase = use('Primitives.ButtonBase')
+local Switch = use('Primitives.Switch')
+local DragBar = use('Primitives.DragBar')
+local Panel = use('Primitives.Panel')
+local Label = use('Primitives.Label')
+local Icon = use('Primitives.Icon')
+local SearchBar = use('Primitives.SearchBar')
+
+local Players = game:GetService('Players')
+local UserInputService = game:GetService('UserInputService')
+local StarterGui = game:GetService('StarterGui')
+local CollectionService = game:GetService('CollectionService')
+local LocalPlayer = Players.LocalPlayer
+local playerGui = LocalPlayer:WaitForChild('PlayerGui')
+local coreGui = variables.coreGui
+
+-- ===== Settings =====
+local settings = {
+	includeStarter = false,
+	includeCore = false,
+	showModifiers = false,
+	showScripts = true,
+	live = true,
+	highlight = true,
+	hoverHighlight = true,
+	waitForChild = false,
+	autoCopy = false,
+}
+
+local Colors = {
+	Success = Color3.fromRGB(87, 242, 135),
+	Danger = Color3.fromRGB(237, 66, 69),
+	White = Color3.fromRGB(255, 255, 255),
+}
+local CODE = Font.fromEnum(Enum.Font.Code)
+local COPY_GREEN, COPY_GREEN_STROKE = Styles.Accent.on, Styles.Accent.onStroke
+
+-- ===== Window =====
+local WIDTH = 520
+local camera = workspace.CurrentCamera
+local viewportHeight = camera and camera.ViewportSize.Y or 0
+local HEIGHT = 580
+if viewportHeight > 0 then HEIGHT = math.clamp(viewportHeight - 120, 440, 580) end
+local SIZE = UDim2.fromOffset(WIDTH, HEIGHT)
+local BUTTON_ROW_HEIGHT = Styles.Element.compactHeight
+local COLLAPSED_SIZE, COLLAPSED_POSITION = UDim2.fromOffset(185, 50), UDim2.new(0.5, 0, 0, 20)
+local DEFAULT_TWEEN = Animator.presets.Expo_0_4
+local presets = Animator.presets
+
+local layout = table.clone(layouts.top)
+
+variables.setBrandFontAsset('rbxassetid://12187365364')
+local themeManager = ThemeManager.new{theme = 'default', label = 'GuiInspector'}
+local renderer = Renderer.new{themeManager = themeManager}
+local theme = themeManager.theme
+
+local W = {
+	name = 'GUI INSPECTOR',
+	layout = layout,
+	size = SIZE,
+	renderer = renderer,
+	themeManager = themeManager,
+	theme = theme,
+	instances = renderer.instances,
+	connections = renderer.connections,
+	showName = 'GUI INSPECTOR',
+	showIcon = 'app-window',
+	showIconOnly = false,
+	hidden = true,
+	animating = false,
+	unloaded = false,
+	_collapsedShown = false,
+}
+renderer.interactive = function() return not W.animating and not W.hidden end
+
+local alive = true
+
+WindowFrame.shell(renderer, W)
+WindowFrame.chrome(renderer, W)
+if W.title then W.title.TextWrapped = false end
+WindowFrame.tabStrip(renderer, W)
+WindowFrame.actionBar(renderer, W)
+SearchBar.build(renderer, W)
+W.searchPage:Destroy()
+W.searchInput.PlaceholderText = 'Search GUIs...'
+
+local dragBar = {window = W}
+DragBar.build(renderer, dragBar)
+
+local function syncDragBar()
+	local position = W.main.Position
+	dragBar.drag.Position = UDim2.new(position.X.Scale, position.X.Offset, position.Y.Scale, position.Y.Offset + SIZE.Y.Offset / 2 + Styles.DragBar.gap)
+end
+
+local function reveal(instance, goals, animate, tween)
+	if not instance then return end
+	if animate then
+		Animator.play(instance, tween or DEFAULT_TWEEN, goals)
+	else
+		for property, value in goals do instance[property] = value end
+	end
+end
+
+local function glow(parent, token, radius, transparency)
+	return renderer:CreateGlow(parent, token, radius, transparency)
+end
+
+-- ===== Overlay (highlight box + pick catcher), sits just under the window =====
+local overlayGui = renderer:Create('ScreenGui', {Name = variables.httpService:GenerateGUID(false), IgnoreGuiInset = true, ResetOnSpawn = false, Enabled = true, DisplayOrder = Styles.Layers.displayOrder.window - 1, ZIndexBehavior = Enum.ZIndexBehavior.Global, Parent = variables.guiContainer})
+pcall(function() overlayGui.ScreenInsets = Enum.ScreenInsets.None end)
+local catcher = renderer:Create('TextButton', {Name = 'PickCatcher', Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.88, BorderSizePixel = 0, Text = '', AutoButtonColor = false, Active = true, Visible = false, ZIndex = 1, Parent = overlayGui})
+local hlFrame = renderer:Create('Frame', {Name = 'Highlight', BackgroundColor3 = theme.AccentColor, BackgroundTransparency = 0.85, BorderSizePixel = 0, Visible = false, ZIndex = 2, Parent = overlayGui})
+renderer:Create('UIStroke', {Color = theme.AccentStroke, Thickness = 2, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = hlFrame})
+
+-- ===== Pages =====
+local explorerTab = {name = 'Explorer', icon = 'folder-tree', customOrder = 0, window = W}
+local inspectorTab = {name = 'Inspector', icon = 'scan-search', customOrder = 1, window = W}
+local settingsTab = {name = 'Settings', customOrder = 1000, window = W}
+local tabs = {explorerTab, inspectorTab}
+
+for _, tab in {explorerTab, inspectorTab, settingsTab} do
+	Page.build(renderer, tab, W.elements)
+	if tab == explorerTab then
+		local padding = tab.tabPage:FindFirstChildOfClass('UIPadding')
+		if padding then padding.PaddingBottom = UDim.new(0, 10) end
+	end
+end
+explorerTab.tabPage.ScrollingEnabled = false
+
+W.selectedTab = explorerTab
+local lastTab = explorerTab
+
+-- reveal registry: every piece of content registers how to fade itself in/out
+local shownElements = {}
+
+local function cardShown(element, shown, animate)
+	if shown then
+		reveal(element.stroke, {Transparency = theme.ElementStrokeTransparency}, animate)
+		reveal(element.title, {TextTransparency = 0}, animate)
+		reveal(element.main, {BackgroundTransparency = theme.ElementTransparency or 0}, animate)
+		if element.iconLabel then reveal(element.iconLabel, {ImageTransparency = 0}, animate) end
+	else
+		reveal(element.stroke, {Transparency = 1}, animate)
+		reveal(element.title, {TextTransparency = 1}, animate)
+		reveal(element.main, {BackgroundTransparency = 1}, animate)
+		if element.iconLabel then reveal(element.iconLabel, {ImageTransparency = 1}, animate) end
+	end
+end
+
+-- Custom content fades by tweening each element's own transparency, the same way the
+-- Engine's elements do. (A CanvasGroup would be simpler, but it ignores the clipping of the
+-- frames above it, so tall content leaks out of the window while scrolling / switching tabs.)
+local FADE_PROPS = {
+	Frame = {'BackgroundTransparency'},
+	TextLabel = {'BackgroundTransparency', 'TextTransparency'},
+	TextButton = {'BackgroundTransparency', 'TextTransparency'},
+	TextBox = {'BackgroundTransparency', 'TextTransparency'},
+	ImageLabel = {'BackgroundTransparency', 'ImageTransparency'},
+	ImageButton = {'BackgroundTransparency', 'ImageTransparency'},
+	ScrollingFrame = {'BackgroundTransparency', 'ScrollBarImageTransparency'},
+	UIStroke = {'Transparency'},
+}
+local fadeLooks = setmetatable({}, {__mode = 'k'})
+local fadeState = setmetatable({}, {__mode = 'k'})
+
+local function fadeGroup(root, shown, animate)
+	local wasShown = fadeState[root] ~= false
+	fadeState[root] = shown
+	local nodes = root:GetDescendants()
+	table.insert(nodes, root)
+	for _, node in nodes do
+		local props = FADE_PROPS[node.ClassName]
+		if props then
+			local looks = fadeLooks[node]
+			if not shown then
+				-- remember how it looks right now, then fade it out
+				if wasShown or not looks then
+					looks = {}
+					for _, property in props do looks[property] = node[property] end
+					fadeLooks[node] = looks
+				end
+				local goals = {}
+				for _, property in props do goals[property] = 1 end
+				reveal(node, goals, animate)
+			else
+				if not looks then
+					-- built while hidden: remember its look and start it from hidden
+					looks = {}
+					for _, property in props do looks[property] = node[property] end
+					fadeLooks[node] = looks
+					for _, property in props do node[property] = 1 end
+				end
+				reveal(node, looks, animate)
+			end
+		end
+	end
+end
+
+local function makeGroup(parent, size, order, tab, autoY)
+	local group = renderer:Create('Frame', {Name = 'Group', Size = size, BackgroundTransparency = 1, BorderSizePixel = 0, LayoutOrder = order, Parent = parent})
+	if autoY then group.AutomaticSize = Enum.AutomaticSize.Y end
+	table.insert(shownElements, {page = tab, setShown = function(shown, animate)
+		fadeGroup(group, shown, animate)
+	end})
+	return group
+end
+
+-- ===== Helpers =====
+local function copyText(text)
+	local clip = (getgenv and getgenv().setclipboard) or setclipboard
+	if clip then
+		local ok = pcall(clip, text)
+		return ok
+	end
+	return false
+end
+
+local reserved = {}
+for _, word in {'and', 'break', 'do', 'else', 'elseif', 'end', 'false', 'for', 'function', 'if', 'in', 'local', 'nil', 'not', 'or', 'repeat', 'return', 'then', 'true', 'until', 'while', 'continue'} do
+	reserved[word] = true
+end
+
+local function isIdentifier(name)
+	return string.match(name, '^[%a_][%w_]*$') ~= nil and not reserved[name]
+end
+
+local function safeKids(inst)
+	local ok, list = pcall(inst.GetChildren, inst)
+	return if ok then list else {}
+end
+
+local function pathOf(inst, useWait)
+	local chain, current = {}, inst
+	while current and current ~= game do
+		table.insert(chain, 1, current)
+		current = current.Parent
+	end
+	if #chain == 0 then return 'game' end
+	local out, startIndex
+	if current == game then
+		local first = chain[1]
+		if first == Players and chain[2] == LocalPlayer then
+			out, startIndex = 'game:GetService("Players").LocalPlayer', 3
+		else
+			out, startIndex = string.format('game:GetService("%s")', first.ClassName), 2
+		end
+	else
+		local hidden = nil
+		if gethui then
+			local ok, container = pcall(gethui)
+			if ok then hidden = container end
+		end
+		if chain[1] == hidden then out = 'gethui()' else out = 'nil --[[' .. chain[1].Name .. ']]' end
+		startIndex = 2
+	end
+	for index = startIndex, #chain do
+		local node = chain[index]
+		local name = node.Name
+		if useWait then
+			out ..= string.format(':WaitForChild(%q)', name)
+		else
+			local parent = node.Parent
+			local ok, found = pcall(function() return parent[name] end)
+			if ok and found == node and isIdentifier(name) then
+				out ..= '.' .. name
+			elseif ok and found == node then
+				out ..= string.format('[%q]', name)
+			else
+				out ..= string.format(':FindFirstChild(%q)', name)
+			end
+		end
+	end
+	return out
+end
+
+local function containerOf(inst)
+	if inst == playerGui or inst:IsDescendantOf(playerGui) then return 'PlayerGui (LocalPlayer)' end
+	if inst == StarterGui or inst:IsDescendantOf(StarterGui) then return 'StarterGui (template, copied on spawn)' end
+	if coreGui and (inst == coreGui or inst:IsDescendantOf(coreGui)) then return 'CoreGui' end
+	local top = inst
+	while top.Parent and top.Parent ~= game do top = top.Parent end
+	if top.Parent == game then return top.ClassName end
+	return 'Hidden container (not in DataModel)'
+end
+
+local function isShown(inst)
+	local current = inst
+	while current and current ~= game do
+		if current:IsA('GuiObject') then
+			if not current.Visible then return false end
+		elseif current:IsA('LayerCollector') then
+			if not current.Enabled then return false end
+		end
+		current = current.Parent
+	end
+	return true
+end
+
+local function iconFor(inst)
+	if inst == playerGui or inst == StarterGui or inst == coreGui then return 'layout-dashboard' end
+	if inst:IsA('LayerCollector') then return 'monitor' end
+	if inst:IsA('GuiButton') then return 'mouse-pointer-click' end
+	if inst:IsA('TextBox') then return 'text-cursor-input' end
+	if inst:IsA('TextLabel') then return 'type' end
+	if inst:IsA('ImageLabel') or inst:IsA('ViewportFrame') then return 'image' end
+	if inst:IsA('ScrollingFrame') then return 'scroll' end
+	if inst:IsA('GuiObject') then return 'square' end
+	if inst:IsA('LuaSourceContainer') then return 'file-code' end
+	if inst:IsA('UIComponent') then return 'sliders-horizontal' end
+	if inst:IsA('Folder') then return 'folder' end
+	return 'box'
+end
+
+local function num(value)
+	return string.format('%.4g', value)
+end
+
+local function fmt(value)
+	local kind = typeof(value)
+	if kind == 'string' then
+		if value == '' then return '""' end
+		return '"' .. value .. '"'
+	elseif kind == 'number' then
+		return num(value)
+	elseif kind == 'UDim2' then
+		return string.format('{%s, %d}, {%s, %d}', num(value.X.Scale), value.X.Offset, num(value.Y.Scale), value.Y.Offset)
+	elseif kind == 'UDim' then
+		return string.format('%s, %d', num(value.Scale), value.Offset)
+	elseif kind == 'Vector2' then
+		return string.format('%s, %s', num(value.X), num(value.Y))
+	elseif kind == 'Color3' then
+		return string.format('Color3.fromRGB(%d, %d, %d)', math.round(value.R * 255), math.round(value.G * 255), math.round(value.B * 255))
+	elseif kind == 'Font' then
+		local family = string.match(value.Family, '([^/]+)%.json$') or value.Family
+		return string.format('%s (%s)', family, value.Weight.Name)
+	elseif kind == 'Instance' then
+		return pathOf(value, false)
+	end
+	return tostring(value)
+end
+
+-- ===== Explorer state =====
+local ROW_H = 32
+local MAX_RESULTS = 400
+local entries = {}
+local rows = {}
+local expanded = {}
+local selected = nil
+local hoverInst = nil
+local query = ''
+local chipIndex = 1
+local visibleOnly = false
+local filtering = false
+local truncated = false
+local picking = false
+local pickHover = nil
+local pickInfo = nil
+local dirty = false
+local dirtyAt = 0
+local rootConnections = {}
+
+local chipDefs = {
+	{name = 'All'},
+	{name = 'Buttons', test = function(i) return i:IsA('GuiButton') end},
+	{name = 'Text', test = function(i) return i:IsA('TextLabel') or i:IsA('TextButton') or i:IsA('TextBox') end},
+	{name = 'Images', test = function(i) return i:IsA('ImageLabel') or i:IsA('ImageButton') or i:IsA('ViewportFrame') end},
+	{name = 'TextBoxes', test = function(i) return i:IsA('TextBox') end},
+	{name = 'Scripts', test = function(i) return i:IsA('LuaSourceContainer') end},
+	{name = 'Visible', toggle = true},
+}
+
+local function roots()
+	local list = {playerGui}
+	if settings.includeStarter then table.insert(list, StarterGui) end
+	if settings.includeCore then
+		if coreGui then table.insert(list, coreGui) end
+		if gethui then
+			local ok, container = pcall(gethui)
+			if ok and typeof(container) == 'Instance' and container ~= coreGui then table.insert(list, container) end
+		end
+	end
+	return list
+end
+
+local function allowed(inst)
+	if inst == W.screenGui or inst == overlayGui then return false end
+	if not settings.showModifiers and inst:IsA('UIComponent') then return false end
+	if not settings.showScripts and inst:IsA('LuaSourceContainer') then return false end
+	return true
+end
+
+local function countKids(inst)
+	local count = 0
+	for _, child in safeKids(inst) do
+		if allowed(child) then count += 1 end
+	end
+	return count
+end
+
+local function relativePath(inst)
+	local names, current = {}, inst.Parent
+	local rootSet = {}
+	for _, r in roots() do rootSet[r] = true end
+	while current and current ~= game and not rootSet[current] do
+		table.insert(names, 1, current.Name)
+		current = current.Parent
+	end
+	return table.concat(names, '.')
+end
+
+-- forward declarations (defined further down)
+local stripLabel, headerStatus
+local rebuildEntries, renderRows, refreshRows, refreshStrip, buildInspector, requestInspector, selectInstance, showTab, notify
+local inspectorDirty = false
+local holdHint = 'Hold a value to edit it'
+local explorerHold
+local holdConsumed = 0
+
+-- ===== Explorer page =====
+local pageHeight = SIZE.Y.Offset - layout.chromeHeight
+local CHIPS_H, STRIP_H = 28, 22
+local LIST_H = pageHeight - 20 - (CHIPS_H + STRIP_H + BUTTON_ROW_HEIGHT) - 3 * Styles.Page.gap
+local explorerPage = explorerTab.tabPage
+
+-- filter chips
+local chipsGroup = makeGroup(explorerPage, UDim2.new(1, -20, 0, CHIPS_H), 2, explorerTab)
+local chipScroll = renderer:Create('ScrollingFrame', {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 0, AutomaticCanvasSize = Enum.AutomaticSize.X, CanvasSize = UDim2.new(), ScrollingDirection = Enum.ScrollingDirection.X, Parent = chipsGroup})
+renderer:Create('UIListLayout', {FillDirection = Enum.FillDirection.Horizontal, VerticalAlignment = Enum.VerticalAlignment.Center, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder, Parent = chipScroll})
+local chipButtons = {}
+
+local function chipVisual(index, instant)
+	local def, chip = chipDefs[index], chipButtons[index]
+	local active = if def.toggle then visibleOnly else chipIndex == index
+	local goals = {
+		BackgroundColor3 = if active then theme.AccentColor else Colors.White,
+		BackgroundTransparency = if active then 0.1 else 0.92,
+		TextTransparency = if active then 0 else 0.25,
+	}
+	if instant then
+		for property, value in goals do chip[property] = value end
+	else
+		Animator.play(chip, presets.Quint_0_15, goals)
+	end
+end
+
+local function refreshChips(instant)
+	for index in chipDefs do chipVisual(index, instant) end
+end
+
+local searchToken = 0
+local function scheduleRebuild(delay)
+	searchToken += 1
+	local token = searchToken
+	task.delay(delay or 0.15, function()
+		if token ~= searchToken or not alive then return end
+		rebuildEntries()
+	end)
+end
+
+for index, def in chipDefs do
+	local chip = renderer:Create('TextButton', {Name = def.name, Text = def.name, TextSize = 13, AutomaticSize = Enum.AutomaticSize.X, Size = UDim2.fromOffset(0, 26), BackgroundColor3 = Colors.White, BackgroundTransparency = 0.92, BorderSizePixel = 0, AutoButtonColor = false, TextTransparency = 0.25, LayoutOrder = index, Parent = chipScroll}, {FontFace = 'Font', TextColor3 = 'ContentColor'})
+	renderer:Create('UIPadding', {PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12), Parent = chip})
+	renderer:Create('UICorner', {CornerRadius = UDim.new(1, 0), Parent = chip})
+	renderer:Create('UIStroke', {ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Color = Colors.White, Transparency = 0.9, Parent = chip})
+	chipButtons[index] = chip
+	renderer:Connect(chip.MouseButton1Click, function()
+		if W.hidden or W.animating then return end
+		if def.toggle then visibleOnly = not visibleOnly else chipIndex = index end
+		refreshChips()
+		scheduleRebuild(0)
+	end)
+end
+
+-- list
+local listInnerH = LIST_H - 10
+local BUFFER = 4
+local poolSize = math.ceil(listInnerH / ROW_H) + BUFFER * 2 + 2
+local listGroup = makeGroup(explorerPage, UDim2.new(1, -20, 0, LIST_H), 3, explorerTab)
+local listPanel = renderer:Create('Frame', {Name = 'List', Size = UDim2.fromScale(1, 1), BorderSizePixel = 0, ClipsDescendants = true, BackgroundTransparency = 0, Parent = listGroup}, {BackgroundColor3 = 'StatBackground'})
+renderer:Create('UICorner', {Parent = listPanel}, {CornerRadius = 'ElementCornerRadius'})
+renderer:Create('UIStroke', {ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Transparency = 0.9, Parent = listPanel}, {Color = 'SurfaceStroke'})
+local scroll = renderer:Create('ScrollingFrame', {Name = 'Rows', Size = UDim2.new(1, -10, 1, -10), Position = UDim2.fromScale(0.5, 0.5), AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1, BorderSizePixel = 0, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.None, ScrollBarThickness = 4, ScrollBarImageTransparency = 0.6, ScrollBarImageColor3 = Colors.White, ScrollingDirection = Enum.ScrollingDirection.Y, Parent = listPanel})
+local emptyLabel = Label.create(renderer, {text = 'No GUIs found', size = UDim2.fromScale(1, 0), anchor = Vector2.new(0, 0.5), position = UDim2.fromScale(0, 0.5), automaticSize = Enum.AutomaticSize.Y, align = Enum.TextXAlignment.Center, textSize = 14, textTransparency = 0.5, visible = false, parent = listPanel})
+
+local function applyRowVisual(row)
+	local inst = row.entry and row.entry.inst
+	local isSelected = inst ~= nil and inst == selected
+	if isSelected then
+		row.frame.BackgroundColor3 = theme.AccentColor
+		row.frame.BackgroundTransparency = 0.78
+		row.stroke.Transparency = 0.25
+	else
+		row.frame.BackgroundColor3 = Colors.White
+		row.frame.BackgroundTransparency = if row.hover then 0.94 else 1
+		row.stroke.Transparency = 1
+	end
+end
+
+local function bindRow(row, entry)
+	local inst = entry.inst
+	row.name.Text = inst.Name
+	row.class.Text = if entry.flat then relativePath(inst) .. (if relativePath(inst) ~= '' then '  ' else '') .. inst.ClassName else inst.ClassName
+	local kidCount = countKids(inst)
+	local indent = 6 + entry.depth * 14
+	row.content.Position = UDim2.fromOffset(indent, 0)
+	row.content.Size = UDim2.new(1, -indent - 56, 1, 0)
+	row.arrowIcon.Visible = not entry.flat and kidCount > 0
+	row.arrowIcon.Rotation = if expanded[inst] then 180 else 90
+	local iconName = iconFor(inst)
+	if row.iconName ~= iconName then
+		row.iconName = iconName
+		Icons.apply(row.icon, iconName)
+	end
+	row.count.Text = if kidCount > 0 then tostring(kidCount) else ''
+	local guiLike = inst:IsA('GuiObject') or inst:IsA('LayerCollector')
+	row.dot.Visible = guiLike
+	if guiLike then
+		local shown = isShown(inst)
+		row.dot.BackgroundColor3 = if shown then Colors.Success else Colors.Danger
+		row.dot.BackgroundTransparency = if shown then 0.1 else 0.45
+	end
+	applyRowVisual(row)
+end
+
+function renderRows()
+	local first = math.max(1, math.floor(scroll.CanvasPosition.Y / ROW_H) + 1 - BUFFER)
+	local last = math.min(#entries, first + poolSize - 1)
+	for at = first, last do
+		local entry = entries[at]
+		local row = rows[((at - 1) % poolSize) + 1]
+		if row.bound ~= entry or row.at ~= at then
+			row.bound = entry
+			row.at = at
+			row.entry = entry
+			row.hover = false
+			row.frame.Position = UDim2.fromOffset(0, (at - 1) * ROW_H + 2)
+			row.frame.Visible = true
+			bindRow(row, entry)
+		end
+	end
+	for _, row in rows do
+		if row.at and (row.at < first or row.at > last) then
+			row.at = nil
+			row.bound = nil
+			row.entry = nil
+			row.frame.Visible = false
+		end
+	end
+end
+
+function refreshRows()
+	for _, row in rows do
+		if row.entry and row.frame.Visible then
+			if row.entry.inst.Parent then bindRow(row, row.entry) end
+		end
+	end
+end
+
+local function indexOfEntry(inst)
+	for index, entry in entries do
+		if entry.inst == inst then return index end
+	end
+	return nil
+end
+
+local function toggleExpanded(inst)
+	expanded[inst] = not expanded[inst]
+	rebuildEntries()
+end
+
+local function makeRow()
+	local row = {}
+	row.frame = renderer:Create('TextButton', {Name = 'Row', Size = UDim2.new(1, -6, 0, ROW_H - 2), BackgroundColor3 = Colors.White, BackgroundTransparency = 1, BorderSizePixel = 0, Text = '', AutoButtonColor = false, ClipsDescendants = true, Visible = false, Parent = scroll})
+	renderer:Create('UICorner', {CornerRadius = UDim.new(0, 8), Parent = row.frame})
+	row.stroke = renderer:Create('UIStroke', {ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Transparency = 1, Parent = row.frame}, {Color = 'AccentStroke'})
+	row.content = renderer:Create('Frame', {Name = 'Content', Size = UDim2.new(1, -62, 1, 0), BackgroundTransparency = 1, BorderSizePixel = 0, Parent = row.frame})
+	renderer:Create('UIListLayout', {FillDirection = Enum.FillDirection.Horizontal, VerticalAlignment = Enum.VerticalAlignment.Center, Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder, Parent = row.content})
+	row.arrow = renderer:Create('TextButton', {Name = 'Arrow', Size = UDim2.fromOffset(18, 18), BackgroundTransparency = 1, BorderSizePixel = 0, Text = '', LayoutOrder = 0, Parent = row.content})
+	row.arrowIcon = Icon.create(renderer, {image = 'rbxassetid://' .. tostring(Styles.Icons.chevron), size = UDim2.fromOffset(12, 12), anchor = Vector2.new(0.5, 0.5), position = UDim2.fromScale(0.5, 0.5), rotation = 90, parent = row.arrow})
+	row.arrowIcon.ImageTransparency = 0.3
+	row.icon = Icon.create(renderer, {image = 'box', size = UDim2.fromOffset(16, 16), layoutOrder = 1, parent = row.content})
+	row.icon.ImageTransparency = 0.1
+	row.name = Label.create(renderer, {text = '', size = UDim2.fromOffset(0, 16), textSize = 14, truncate = Enum.TextTruncate.AtEnd, layoutOrder = 2, textTransparency = 0, parent = row.content})
+	row.class = Label.create(renderer, {text = '', size = UDim2.fromOffset(0, 16), textSize = 12, truncate = Enum.TextTruncate.AtEnd, layoutOrder = 3, textTransparency = 0.5, parent = row.content})
+	renderer:Create('UIFlexItem', {FlexMode = Enum.UIFlexMode.Shrink, Parent = row.class})
+	row.count = Label.create(renderer, {text = '', size = UDim2.fromOffset(26, 14), autoSize = false, anchor = Vector2.new(1, 0.5), position = UDim2.new(1, -22, 0.5, 0), align = Enum.TextXAlignment.Right, textSize = 12, textTransparency = 0.5, parent = row.frame})
+	row.dot = renderer:Create('Frame', {Name = 'Dot', Size = UDim2.fromOffset(8, 8), AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0), BorderSizePixel = 0, BackgroundColor3 = Colors.Success, Parent = row.frame})
+	renderer:Create('UICorner', {CornerRadius = UDim.new(1, 0), Parent = row.dot})
+
+	local lastClick = 0
+	renderer:Connect(row.frame.MouseButton1Click, function()
+		if W.hidden or W.animating or not row.entry then return end
+		if os.clock() - holdConsumed < 0.8 then return end
+		local inst = row.entry.inst
+		local now = os.clock()
+		if inst == selected and now - lastClick < 0.4 then
+			showTab(inspectorTab)
+		else
+			selectInstance(inst, false)
+		end
+		lastClick = now
+	end)
+	renderer:Connect(row.arrow.MouseButton1Click, function()
+		if W.hidden or W.animating or not row.entry or row.entry.flat then return end
+		if countKids(row.entry.inst) == 0 then return end
+		toggleExpanded(row.entry.inst)
+	end)
+	renderer:Connect(row.frame.MouseEnter, function()
+		row.hover = true
+		if row.entry then hoverInst = row.entry.inst end
+		applyRowVisual(row)
+	end)
+	renderer:Connect(row.frame.MouseLeave, function()
+		row.hover = false
+		if row.entry and hoverInst == row.entry.inst then hoverInst = nil end
+		applyRowVisual(row)
+	end)
+	row.frame.InputBegan:Connect(function(input)
+		if explorerHold then explorerHold(row, input) end
+	end)
+	return row
+end
+
+for index = 1, poolSize do rows[index] = makeRow() end
+renderer:Connect(scroll:GetPropertyChangedSignal('CanvasPosition'), function() renderRows() end)
+
+-- ===== Entry building =====
+local function testNode(inst)
+	local chip = chipDefs[chipIndex]
+	if chip.test and not chip.test(inst) then return false end
+	if visibleOnly and not (inst:IsA('GuiObject') and isShown(inst)) then return false end
+	if query ~= '' then
+		if string.find(string.lower(inst.Name), query, 1, true) then return true end
+		if string.find(string.lower(inst.ClassName), query, 1, true) then return true end
+		if inst:IsA('TextLabel') or inst:IsA('TextButton') or inst:IsA('TextBox') then
+			if string.find(string.lower(inst.Text), query, 1, true) then return true end
+		end
+		if inst:IsA('ImageLabel') or inst:IsA('ImageButton') then
+			if string.find(string.lower(inst.Image), query, 1, true) then return true end
+		end
+		return false
+	end
+	return true
+end
+
+local function walkTree(inst, depth, out)
+	table.insert(out, {inst = inst, depth = depth})
+	if expanded[inst] then
+		for _, child in safeKids(inst) do
+			if allowed(child) then walkTree(child, depth + 1, out) end
+		end
+	end
+end
+
+local function scanFlat(inst, out)
+	for _, child in safeKids(inst) do
+		if #out >= MAX_RESULTS then truncated = true return end
+		if allowed(child) then
+			if testNode(child) then table.insert(out, {inst = child, depth = 0, flat = true}) end
+			scanFlat(child, out)
+		end
+	end
+end
+
+function refreshStrip()
+	if not stripLabel then return end
+	if picking then
+		stripLabel.Text = pickInfo or 'Pick mode: move over a GUI and click (Esc to cancel)'
+		stripLabel.TextTransparency = 0.05
+	elseif selected then
+		stripLabel.Text = pathOf(selected, settings.waitForChild)
+		stripLabel.TextTransparency = 0.1
+	elseif filtering then
+		stripLabel.Text = string.format('%d result%s%s', #entries, if #entries == 1 then '' else 's', if truncated then '+ (narrow your search)' else '')
+		stripLabel.TextTransparency = 0.35
+	else
+		stripLabel.Text = 'Tap to select, hold a row for actions'
+		stripLabel.TextTransparency = 0.45
+	end
+end
+
+function rebuildEntries()
+	local out = {}
+	truncated = false
+	filtering = query ~= '' or chipIndex ~= 1 or visibleOnly
+	for _, r in roots() do
+		if expanded[r] == nil then expanded[r] = true end
+	end
+	if filtering then
+		for _, r in roots() do scanFlat(r, out) end
+	else
+		for _, r in roots() do walkTree(r, 0, out) end
+	end
+	entries = out
+	scroll.CanvasSize = UDim2.fromOffset(0, #entries * ROW_H + 4)
+	emptyLabel.Visible = #entries == 0
+	renderRows()
+	refreshStrip()
+end
+
+renderer:Connect(W.searchInput:GetPropertyChangedSignal('Text'), function()
+	if not W._searching then return end
+	query = string.lower(W.searchInput.Text)
+	scheduleRebuild(0.15)
+end)
+
+local function resetFilters()
+	query = ''
+	W.searchInput.Text = ''
+	chipIndex = 1
+	visibleOnly = false
+	refreshChips()
+end
+
+-- selected path strip
+local stripGroup = makeGroup(explorerPage, UDim2.new(1, -20, 0, STRIP_H), 4, explorerTab)
+stripLabel = Label.create(renderer, {text = 'Tap to select, hold a row for actions', size = UDim2.new(1, -8, 1, 0), position = UDim2.fromOffset(4, 0), autoSize = false, textSize = 12, truncate = Enum.TextTruncate.AtEnd, fontFace = CODE, textTransparency = 0.45, parent = stripGroup})
+
+-- notifications reuse the strip + inspector status line
+local noteToken = 0
+function notify(text)
+	noteToken += 1
+	local token = noteToken
+	stripLabel.Text = text
+	stripLabel.TextTransparency = 0.05
+	if headerStatus then headerStatus.Text = text end
+	task.delay(1.8, function()
+		if token ~= noteToken or not alive then return end
+		if headerStatus then headerStatus.Text = if selected then holdHint else '' end
+		refreshStrip()
+	end)
+end
+
+local function expandAncestors(inst)
+	local current = inst.Parent
+	while current and current ~= game do
+		expanded[current] = true
+		current = current.Parent
+	end
+end
+
+function selectInstance(inst, revealIt)
+	selected = inst
+	if revealIt and inst then
+		if filtering then resetFilters() end
+		expandAncestors(inst)
+		rebuildEntries()
+		local at = indexOfEntry(inst)
+		if at then
+			scroll.CanvasPosition = Vector2.new(0, math.max(0, (at - 1) * ROW_H - listInnerH / 2 + ROW_H / 2))
+		end
+		renderRows()
+	else
+		refreshRows()
+	end
+	refreshStrip()
+	requestInspector()
+	if inst and settings.autoCopy then copyText(pathOf(inst, settings.waitForChild)) end
+end
+
+-- bottom buttons (Engine compact buttons, same as the Devconsole)
+local buttonRow = renderer:Create('Frame', {Name = 'Buttons', Size = UDim2.new(1, -20, 0, BUTTON_ROW_HEIGHT), BackgroundTransparency = 1, BorderSizePixel = 0, LayoutOrder = 5, Parent = explorerPage})
+renderer:Create('UIListLayout', {FillDirection = Enum.FillDirection.Horizontal, VerticalAlignment = Enum.VerticalAlignment.Center, HorizontalFlex = Enum.UIFlexAlignment.Fill, Padding = UDim.new(0, 7), SortOrder = Enum.SortOrder.LayoutOrder, Parent = buttonRow})
+
+local function guarded(fn)
+	return function()
+		local ok, err = pcall(fn)
+		if not ok then notify('Error: ' .. tostring(err)) end
+	end
+end
+
+local function createCompactButton(tab, parentRow, name, icon, callback)
+	local element = {tab = {tabPage = parentRow}, name = name, icon = icon}
+	ButtonBase.buildCompact(renderer, element, guarded(callback))
+	table.insert(shownElements, {page = tab, setShown = function(shown, animate) cardShown(element, shown, animate) end})
+	return element
+end
+
+;(function() -- second function scope, so neither half exceeds Luau's 200-locals-per-function limit
+-- ===== Highlight + pick mode =====
+local pickIndex, pickKey = 1, nil
+local pickSmart = true
+local pickStack = {}
+
+-- A layer counts as "real" when you could actually see or tap it. Big invisible frames
+-- and full-screen click-catcher buttons are skipped in smart mode (Tab toggles it).
+local function meaningful(object)
+	if object:IsA('ViewportFrame') or object:IsA('VideoFrame') then return true end
+	if object.BackgroundTransparency < 0.95 then return true end
+	if (object:IsA('TextLabel') or object:IsA('TextButton') or object:IsA('TextBox')) and object.Text ~= '' and object.TextTransparency < 0.95 then return true end
+	if (object:IsA('ImageLabel') or object:IsA('ImageButton')) and object.Image ~= '' and object.ImageTransparency < 0.95 then return true end
+	if object:IsA('GuiButton') then
+		-- an invisible button is a hit-box, unless it covers most of the screen (a click-catcher)
+		local screen = if workspace.CurrentCamera then workspace.CurrentCamera.ViewportSize else Vector2.new(1920, 1080)
+		local size = object.AbsoluteSize
+		return not (size.X >= screen.X * 0.7 and size.Y >= screen.Y * 0.7)
+	end
+	return false
+end
+
+-- every GUI under a point, top-most first
+-- true when GUI object clips what is drawn inside it
+local function clipsContent(object)
+	return object.ClipsDescendants or object:IsA('ScrollingFrame') or object:IsA('CanvasGroup')
+end
+
+-- the part of a GUI that is really visible: clipped by every ancestor that clips.
+-- Returns x, y, width, height (in GUI coordinates), or nil when it is clipped away entirely.
+local function visibleRect(target)
+	local minX, minY = target.AbsolutePosition.X, target.AbsolutePosition.Y
+	local maxX, maxY = minX + target.AbsoluteSize.X, minY + target.AbsoluteSize.Y
+	local clipped = false
+	local ancestor = target.Parent
+	while ancestor and ancestor:IsA('GuiObject') do
+		if clipsContent(ancestor) then
+			local position, size = ancestor.AbsolutePosition, ancestor.AbsoluteSize
+			local newMinX, newMinY = math.max(minX, position.X), math.max(minY, position.Y)
+			local newMaxX, newMaxY = math.min(maxX, position.X + size.X), math.min(maxY, position.Y + size.Y)
+			if newMinX ~= minX or newMinY ~= minY or newMaxX ~= maxX or newMaxY ~= maxY then clipped = true end
+			minX, minY, maxX, maxY = newMinX, newMinY, newMaxX, newMaxY
+			if maxX <= minX or maxY <= minY then return nil end
+		end
+		ancestor = ancestor.Parent
+	end
+	return minX, minY, maxX - minX, maxY - minY, clipped
+end
+
+-- is the point outside something that clips this object (so it is not really drawn there)?
+local function pointClipped(object, x, y)
+	local ancestor = object.Parent
+	while ancestor and ancestor:IsA('GuiObject') do
+		if clipsContent(ancestor) then
+			local position, size = ancestor.AbsolutePosition, ancestor.AbsoluteSize
+			if x < position.X or y < position.Y or x > position.X + size.X or y > position.Y + size.Y then return true end
+		end
+		ancestor = ancestor.Parent
+	end
+	return false
+end
+
+-- every GUI under a point (GUI coordinates), top-most first
+local function stackAt(x, y, smart)
+	local out = {}
+	local ok, list = pcall(playerGui.GetGuiObjectsAtPosition, playerGui, x, y)
+	if not ok then return out end
+	for _, object in list do
+		if not object:IsDescendantOf(overlayGui) then
+			if object:IsDescendantOf(W.screenGui) then return {} end
+			if not pointClipped(object, x, y) and (not smart or meaningful(object)) then
+				table.insert(out, object)
+			end
+		end
+	end
+	return out
+end
+
+local function stopPick()
+	picking = false
+	pickHover = nil
+	pickInfo = nil
+	catcher.Visible = false
+	refreshStrip()
+end
+
+local function startPick()
+	if picking then stopPick() return end
+	if W.hidden then return end
+	picking = true
+	pickIndex, pickKey, pickInfo = 1, nil, nil
+	catcher.Visible = true
+	refreshStrip()
+end
+
+local function cyclePick(step)
+	if not picking or #pickStack == 0 then return end
+	pickIndex = ((pickIndex - 1 + step) % #pickStack) + 1
+end
+
+renderer:Connect(catcher.Activated, function(input)
+	if not picking then return end
+	local target = pickHover
+	if not target or input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+		-- touch has no hover, so look under the finger (and fall back to every layer)
+		local position = UserInputService:GetMouseLocation() - variables.guiService:GetGuiInset()
+		target = stackAt(position.X, position.Y, pickSmart)[1] or stackAt(position.X, position.Y, false)[1]
+	end
+	stopPick()
+	if target then
+		selectInstance(target, true)
+		notify('Picked ' .. target.Name)
+	else
+		notify('Nothing to pick there')
+	end
+end)
+
+renderer:Connect(UserInputService.InputChanged, function(input)
+	if picking and input.UserInputType == Enum.UserInputType.MouseWheel then
+		cyclePick(if input.Position.Z > 0 then -1 else 1)
+	end
+end)
+
+renderer:Connect(UserInputService.InputBegan, function(input)
+	if not picking then return end
+	local key = input.KeyCode
+	if key == Enum.KeyCode.Escape then
+		stopPick()
+	elseif key == Enum.KeyCode.Down then
+		cyclePick(1)
+	elseif key == Enum.KeyCode.Up then
+		cyclePick(-1)
+	elseif key == Enum.KeyCode.Tab then
+		pickSmart = not pickSmart
+		pickKey = nil
+	end
+end)
+
+local function currentHighlight()
+	if picking then return pickHover end
+	if W.hidden then return nil end
+	if settings.hoverHighlight and hoverInst and W.selectedTab == explorerTab then return hoverInst end
+	if settings.highlight and selected then return selected end
+	return nil
+end
+
+local hlStroke = hlFrame:FindFirstChildOfClass('UIStroke')
+
+local function updateHighlight()
+	if picking then
+		local mouse = UserInputService:GetMouseLocation()
+		local inset = variables.guiService:GetGuiInset()
+		pickStack = stackAt(mouse.X - inset.X, mouse.Y - inset.Y, pickSmart)
+		if pickStack[1] ~= pickKey then
+			pickKey = pickStack[1]
+			pickIndex = 1
+		end
+		pickIndex = math.clamp(pickIndex, 1, math.max(#pickStack, 1))
+		pickHover = pickStack[pickIndex]
+		local info
+		if pickHover then
+			info = string.format('%d/%d  %s (%s)   wheel / arrows: layer   Tab: smart %s', pickIndex, #pickStack, pickHover.Name, pickHover.ClassName, if pickSmart then 'on' else 'off')
+		else
+			info = 'Pick mode: move over a GUI   Tab: smart ' .. (if pickSmart then 'on' else 'off')
+		end
+		if info ~= pickInfo then
+			pickInfo = info
+			refreshStrip()
+		end
+	end
+	local target = currentHighlight()
+	if target and target:IsA('GuiObject') and target:IsDescendantOf(game) and not target:IsDescendantOf(StarterGui) and target:FindFirstAncestorWhichIsA('ScreenGui') then
+		local x, y, width, height, clipped = visibleRect(target)
+		if x and width > 0 and height > 0 then
+			-- GUI coordinates start below the top bar, the overlay starts at the screen corner
+			local inset = variables.guiService:GetGuiInset()
+			local rotated = not clipped and target.AbsoluteRotation ~= 0
+			if rotated then
+				hlFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+				hlFrame.Position = UDim2.fromOffset(x + width / 2 + inset.X, y + height / 2 + inset.Y)
+				hlFrame.Rotation = target.AbsoluteRotation
+			else
+				hlFrame.AnchorPoint = Vector2.zero
+				hlFrame.Position = UDim2.fromOffset(x + inset.X, y + inset.Y)
+				hlFrame.Rotation = 0
+			end
+			hlFrame.Size = UDim2.fromOffset(width, height)
+			-- accent for something you can see, red for something hidden
+			local visible = isShown(target)
+			hlFrame.BackgroundColor3 = if visible then theme.AccentColor else Colors.Danger
+			hlFrame.BackgroundTransparency = if visible then 0.85 else 0.9
+			if hlStroke then hlStroke.Color = if visible then theme.AccentStroke else Colors.Danger end
+			hlFrame.Visible = true
+			return
+		end
+	end
+	hlFrame.Visible = false
+end
+
+-- ===== Inspector page =====
+local inspectorPage = inspectorTab.tabPage
+local KEYW = 118
+local openEditor
+local liveRows, dumpRows = {}, {}
+
+local headerGroup = makeGroup(inspectorPage, UDim2.new(1, -20, 0, 0), 1, inspectorTab, true)
+local headerCard = renderer:Create('Frame', {Name = 'Header', Size = UDim2.fromScale(1, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = Styles.Element.base, BorderSizePixel = 0, Parent = headerGroup}, {BackgroundTransparency = 'ElementTransparency'})
+Panel.styleBody(renderer, headerCard)
+renderer:Create('UIPadding', {PaddingTop = UDim.new(0, 12), PaddingBottom = UDim.new(0, 12), PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, 14), Parent = headerCard})
+renderer:Create('UIListLayout', {Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder, Parent = headerCard})
+local headerTop = renderer:Create('Frame', {Name = 'Top', Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, BorderSizePixel = 0, LayoutOrder = 1, Parent = headerCard})
+renderer:Create('UIListLayout', {FillDirection = Enum.FillDirection.Horizontal, VerticalAlignment = Enum.VerticalAlignment.Center, Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder, Parent = headerTop})
+local headerIcon = Icon.create(renderer, {image = 'scan-search', size = UDim2.fromOffset(18, 18), layoutOrder = 0, parent = headerTop})
+headerIcon.ImageTransparency = 0
+local headerName = Label.create(renderer, {text = 'Nothing selected', size = UDim2.fromOffset(0, 22), textSize = 18, font = 'TitleFont', truncate = Enum.TextTruncate.AtEnd, layoutOrder = 1, textTransparency = 0, parent = headerTop})
+local headerClass = Label.create(renderer, {text = '', size = UDim2.fromOffset(0, 16), textSize = 13, truncate = Enum.TextTruncate.AtEnd, layoutOrder = 2, textTransparency = 0.5, parent = headerTop})
+renderer:Create('UIFlexItem', {FlexMode = Enum.UIFlexMode.Shrink, Parent = headerClass})
+local headerPath = renderer:Create('TextButton', {Name = 'Path', Text = '', Size = UDim2.new(1, 0, 0, 16), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, BorderSizePixel = 0, AutoButtonColor = false, TextWrapped = true, TextSize = 12, FontFace = CODE, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextTransparency = 0.25, LayoutOrder = 2, Parent = headerCard}, {TextColor3 = 'ContentColor'})
+headerStatus = Label.create(renderer, {text = '', size = UDim2.new(1, 0, 0, 14), autoSize = false, textSize = 12, color = 'AccentStroke', layoutOrder = 3, textTransparency = 0, parent = headerCard})
+
+local bodyGroup = makeGroup(inspectorPage, UDim2.new(1, -20, 0, 0), 3, inspectorTab, true)
+renderer:Create('UIListLayout', {Padding = UDim.new(0, Styles.Page.gap), SortOrder = Enum.SortOrder.LayoutOrder, HorizontalAlignment = Enum.HorizontalAlignment.Center, Parent = bodyGroup})
+
+local function makeCard(order, title)
+	local card = {n = 0}
+	card.frame = renderer:Create('Frame', {Name = title or 'Card', Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = Styles.Element.base, BorderSizePixel = 0, LayoutOrder = order, Parent = bodyGroup}, {BackgroundTransparency = 'ElementTransparency'})
+	Panel.styleBody(renderer, card.frame)
+	renderer:Create('UIPadding', {PaddingTop = UDim.new(0, 12), PaddingBottom = UDim.new(0, 12), PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, 14), Parent = card.frame})
+	renderer:Create('UIListLayout', {Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder, Parent = card.frame})
+	if title then
+		Label.create(renderer, {text = title, size = UDim2.new(1, 0, 0, 20), autoSize = false, textSize = 14, font = 'TitleFont', layoutOrder = 0, textTransparency = 0, parent = card.frame})
+	end
+	return card
+end
+
+local function addNote(card, text)
+	card.n += 1
+	return Label.create(renderer, {text = text, size = UDim2.new(1, 0, 0, 16), automaticSize = Enum.AutomaticSize.Y, wrapped = true, alignY = Enum.TextYAlignment.Top, textSize = 13, textTransparency = 0.45, layoutOrder = card.n, parent = card.frame})
+end
+
+local function destroyChildren(parent)
+	local doomed, any = {}, false
+	for _, child in parent:GetChildren() do
+		if child:IsA('GuiObject') then
+			any = true
+			doomed[child] = true
+			for _, descendant in child:GetDescendants() do doomed[descendant] = true end
+		end
+	end
+	if not any then return end
+	local list, kept = renderer.instances, {}
+	for _, instance in list do
+		if doomed[instance] then
+			themeManager.bindings[instance] = nil
+			renderer.localeProperties[instance] = nil
+		else
+			table.insert(kept, instance)
+		end
+	end
+	table.clear(list)
+	for index, instance in kept do list[index] = instance end
+	for _, child in parent:GetChildren() do
+		if child:IsA('GuiObject') then child:Destroy() end
+	end
+end
+
+-- same green flash the Devconsole uses when a line is copied
+local function flashCopied(label, defaultColor)
+	local token = (label:GetAttribute('flash') or 0) + 1
+	label:SetAttribute('flash', token)
+	Animator.play(label, presets.Quint_0_1, {TextColor3 = COPY_GREEN_STROKE, BackgroundColor3 = COPY_GREEN, BackgroundTransparency = 0.55})
+	task.delay(0.22, function()
+		if label:GetAttribute('flash') ~= token or not label.Parent then return end
+		Animator.play(label, presets.Quint_0_45, {TextColor3 = defaultColor, BackgroundTransparency = 1})
+	end)
+end
+
+-- double-click to copy, like the Devconsole's log lines
+local function makeCopyable(label, getText)
+	label.BackgroundColor3 = COPY_GREEN
+	label.BackgroundTransparency = 1
+	renderer:Create('UICorner', {CornerRadius = UDim.new(0, 4), Parent = label})
+	local lastClick = 0
+	label.InputBegan:Connect(function(input)
+		local inputType = input.UserInputType
+		if inputType ~= Enum.UserInputType.MouseButton1 and inputType ~= Enum.UserInputType.Touch then return end
+		local now = tick()
+		if now - lastClick < 0.4 then
+			local text = getText()
+			if text then
+				if copyText(text) then
+					flashCopied(label, theme.ContentColor)
+				else
+					notify('Clipboard not available here')
+				end
+			end
+		end
+		lastClick = now
+	end)
+end
+
+-- press and hold a row to edit it; moving the pointer (scrolling) cancels the hold
+local HOLD_TIME = 0.4
+
+-- start a hold for an input that just began; moving the pointer (scrolling) cancels it
+local function beginHold(input, onHold, onState)
+	local inputType = input.UserInputType
+	if inputType ~= Enum.UserInputType.MouseButton1 and inputType ~= Enum.UserInputType.Touch then return end
+	local function pointer()
+		if inputType == Enum.UserInputType.Touch then return Vector2.new(input.Position.X, input.Position.Y) end
+		return UserInputService:GetMouseLocation()
+	end
+	local startPoint = pointer()
+	local finished = false
+	local connection
+	connection = input.Changed:Connect(function()
+		local state = input.UserInputState
+		if state == Enum.UserInputState.End or state == Enum.UserInputState.Cancel then
+			if finished then return end
+			finished = true
+			connection:Disconnect()
+			if onState then onState(false) end
+		end
+	end)
+	if onState then onState(true) end
+	task.delay(HOLD_TIME, function()
+		if finished then return end
+		finished = true
+		connection:Disconnect()
+		if onState then onState(false) end
+		if (pointer() - startPoint).Magnitude > 12 then return end
+		onHold()
+	end)
+end
+
+local function makeHoldable(target, onHold, onState)
+	target.InputBegan:Connect(function(input)
+		beginHold(input, onHold, onState)
+	end)
+end
+
+local function addRow(card, key, getter, opts)
+	opts = opts or {}
+	if type(getter) ~= 'function' then
+		local fixed = getter
+		getter = function() return fixed end
+	end
+	card.n += 1
+	local row = renderer:Create('Frame', {Name = key, Size = UDim2.new(1, 0, 0, 16), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, BorderSizePixel = 0, LayoutOrder = card.n, Parent = card.frame})
+	Label.create(renderer, {text = key, size = UDim2.fromOffset(if opts.block then 400 else KEYW, 16), autoSize = false, textSize = 13, truncate = Enum.TextTruncate.AtEnd, textTransparency = 0.5, parent = row})
+	local valueX = if opts.block then 0 else KEYW + 8
+	local valueY = if opts.block then 17 else 0
+	local swatchPad = if opts.color then 18 else 0
+	local value = renderer:Create('TextLabel', {Name = 'Value', Text = '', Size = UDim2.new(1, -(valueX + swatchPad), 0, 16), Position = UDim2.fromOffset(valueX + swatchPad, valueY), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, BorderSizePixel = 0, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top, TextWrapped = true, FontFace = CODE, TextTransparency = 0.05, Parent = row}, {TextColor3 = 'ContentColor'})
+	local swatch
+	if opts.color then
+		swatch = renderer:Create('Frame', {Name = 'Swatch', Size = UDim2.fromOffset(12, 12), Position = UDim2.fromOffset(valueX, valueY + 2), BorderSizePixel = 0, Parent = row})
+		renderer:Create('UICorner', {CornerRadius = UDim.new(0, 3), Parent = swatch})
+		renderer:Create('UIStroke', {ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Color = Colors.White, Transparency = 0.7, Parent = swatch})
+	end
+	local entry = {label = value, get = getter, swatch = swatch, color = opts.color}
+	local ok, text = pcall(getter)
+	value.Text = if ok then tostring(text) else '-'
+	if swatch and opts.color then
+		local okColor, color = pcall(opts.color)
+		if okColor then swatch.BackgroundColor3 = color end
+	end
+	if opts.copy then makeCopyable(value, function() return value.Text end) end
+	if opts.edit then
+		makeHoldable(row, function()
+			if W.hidden or W.animating then return end
+			opts.edit()
+		end, function(held)
+			value.TextColor3 = if held then theme.AccentStroke else theme.ContentColor
+		end)
+	end
+	if not opts.static then table.insert(liveRows, entry) end
+	return entry
+end
+
+local function addLink(card, key, text, onClick)
+	card.n += 1
+	local row = renderer:Create('TextButton', {Name = key, Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1, BorderSizePixel = 0, Text = '', AutoButtonColor = false, LayoutOrder = card.n, Parent = card.frame})
+	Label.create(renderer, {text = key, size = UDim2.fromOffset(KEYW, 16), autoSize = false, position = UDim2.fromOffset(0, 2), textSize = 13, truncate = Enum.TextTruncate.AtEnd, textTransparency = 0.5, parent = row})
+	local value = renderer:Create('TextLabel', {Name = 'Value', Text = text, Size = UDim2.new(1, -(KEYW + 8), 0, 16), Position = UDim2.fromOffset(KEYW + 8, 2), BackgroundTransparency = 1, BorderSizePixel = 0, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, FontFace = CODE, TextTransparency = 0.05, Parent = row}, {TextColor3 = 'ContentColor'})
+	row.MouseEnter:Connect(function() value.TextColor3 = theme.AccentStroke end)
+	row.MouseLeave:Connect(function() value.TextColor3 = theme.ContentColor end)
+	row.MouseButton1Click:Connect(onClick)
+end
+
+local function hasProp(inst, name)
+	return (pcall(function() return inst[name] end))
+end
+
+local READ_ONLY = {AbsolutePosition = true, AbsoluteSize = true, AbsoluteRotation = true, AbsoluteCanvasSize = true, AbsoluteWindowSize = true, TextBounds = true, TextFits = true, ContentText = true}
+local EDITABLE_TYPES = {string = true, number = true, boolean = true, Color3 = true, UDim2 = true, Vector2 = true, EnumItem = true, Font = true}
+
+local function addProps(card, inst, list)
+	for _, item in list do
+		local key, name = item[1], item[2]
+		if hasProp(inst, name) then
+			local current = inst[name]
+			local isColor = typeof(current) == 'Color3'
+			local edit = nil
+			if not READ_ONLY[name] and EDITABLE_TYPES[typeof(current)] then
+				edit = function() openEditor(inst, name, key) end
+			end
+			addRow(card, key, function() return fmt(inst[name]) end, {color = if isColor then function() return inst[name] end else nil, edit = edit})
+		end
+	end
+end
+
+local function connectionsOf(signal)
+	local get = (getgenv and getgenv().getconnections) or getconnections
+	if not get then return nil end
+	local ok, list = pcall(get, signal)
+	if not ok or type(list) ~= 'table' then return nil end
+	return list
+end
+
+local function describeConnection(connection)
+	local where = ''
+	local ok, fn = pcall(function() return connection.Function end)
+	if ok and type(fn) == 'function' then
+		local okEnv, env = pcall(getfenv, fn)
+		if okEnv and type(env) == 'table' and typeof(env.script) == 'Instance' then
+			where = pathOf(env.script, false)
+		end
+		local okLine, line = pcall(function() return debug.info(fn, 'l') end)
+		if okLine and line and where ~= '' then where ..= ':' .. tostring(line) end
+	end
+	if where == '' then where = 'function (source unknown)' end
+	return where
+end
+
+local function updateHeader(inst)
+	if inst then
+		headerName.Text = inst.Name
+		headerClass.Text = inst.ClassName
+		Icons.apply(headerIcon, iconFor(inst))
+		headerPath.Text = pathOf(inst, settings.waitForChild)
+	else
+		headerName.Text = 'Nothing selected'
+		headerClass.Text = ''
+		Icons.apply(headerIcon, 'scan-search')
+		headerPath.Text = 'Pick a GUI in the Explorer, or press Pick and tap one on screen.'
+	end
+end
+
+local function starterCounterpart(inst, fromRoot, toRoot)
+	if not inst:IsDescendantOf(fromRoot) then return nil end
+	local names, current = {}, inst
+	while current and current ~= fromRoot do
+		table.insert(names, 1, current.Name)
+		current = current.Parent
+	end
+	local node = toRoot
+	for _, name in names do
+		node = node and node:FindFirstChild(name)
+	end
+	return node
+end
+
+function buildInspector()
+	inspectorDirty = false
+	destroyChildren(bodyGroup)
+	table.clear(liveRows)
+	table.clear(dumpRows)
+	local inst = selected
+	updateHeader(inst)
+	headerStatus.Text = if inst then holdHint else ''
+	if not inst then
+		local card = makeCard(1, 'Nothing selected')
+		addNote(card, 'Open the Explorer tab and tap a GUI, or press Pick and tap one on screen. Double-tap a row in the Explorer to jump straight here.')
+		return
+	end
+
+	-- where it lives
+	local loc = makeCard(1, 'Location')
+	addRow(loc, 'Stored in', function() return containerOf(inst) end)
+	addRow(loc, 'Path', function() return pathOf(inst, settings.waitForChild) end, {block = true, copy = true})
+	addRow(loc, 'Full name', function() return inst:GetFullName() end, {block = true, copy = true})
+	local parent = inst.Parent
+	if parent and parent ~= game then
+		addRow(loc, 'Parent', function() return parent.Name .. '  (' .. parent.ClassName .. ')' end, {static = true})
+		local owner = inst:FindFirstAncestorWhichIsA('LayerCollector')
+		if owner and owner ~= inst then
+			addRow(loc, 'Owner GUI', function() return owner.Name end, {static = true})
+		end
+		local siblings = safeKids(parent)
+		local index, same, sameIndex = 0, 0, 0
+		for i, sibling in siblings do
+			if sibling == inst then index = i end
+			if sibling.Name == inst.Name then
+				same += 1
+				if sibling == inst then sameIndex = same end
+			end
+		end
+		addRow(loc, 'Sibling', string.format('%d of %d', index, #siblings), {static = true})
+		if same > 1 then
+			addRow(loc, 'Duplicate name', string.format('%d siblings share this name (this is #%d)', same, sameIndex), {static = true})
+			addRow(loc, 'Safe path', pathOf(parent, false) .. ':GetChildren()[' .. index .. ']', {block = true, static = true})
+		end
+	end
+	local starter = starterCounterpart(inst, playerGui, StarterGui)
+	if inst:IsDescendantOf(playerGui) then
+		addRow(loc, 'StarterGui copy', if starter then pathOf(starter, false) else 'none (created at runtime)', {block = true, static = true})
+	elseif inst:IsDescendantOf(StarterGui) then
+		local clone = starterCounterpart(inst, StarterGui, playerGui)
+		addRow(loc, 'PlayerGui clone', if clone then pathOf(clone, false) else 'not cloned yet', {block = true, static = true})
+	end
+
+	if inst:IsA('LayerCollector') then
+		local screen = makeCard(2, 'Screen Settings')
+		addProps(screen, inst, {{'Enabled', 'Enabled'}, {'Reset on spawn', 'ResetOnSpawn'}, {'Ignore GUI inset', 'IgnoreGuiInset'}, {'Display order', 'DisplayOrder'}, {'ZIndex behavior', 'ZIndexBehavior'}, {'Screen insets', 'ScreenInsets'}})
+	end
+
+	if inst:IsA('GuiObject') then
+		local lay = makeCard(2, 'Layout')
+		addRow(lay, 'Shown on screen', function() return tostring(isShown(inst)) end)
+		addProps(lay, inst, {{'Visible', 'Visible'}, {'Position', 'Position'}, {'Size', 'Size'}, {'AnchorPoint', 'AnchorPoint'}, {'AbsolutePosition', 'AbsolutePosition'}, {'AbsoluteSize', 'AbsoluteSize'}, {'Rotation', 'Rotation'}, {'ZIndex', 'ZIndex'}, {'LayoutOrder', 'LayoutOrder'}, {'AutomaticSize', 'AutomaticSize'}, {'SizeConstraint', 'SizeConstraint'}, {'ClipsDescendants', 'ClipsDescendants'}})
+
+		local look = makeCard(3, 'Appearance')
+		addProps(look, inst, {{'Background', 'BackgroundColor3'}, {'Background transp.', 'BackgroundTransparency'}, {'Border size', 'BorderSizePixel'}, {'Text color', 'TextColor3'}, {'Text transp.', 'TextTransparency'}, {'Text size', 'TextSize'}, {'Text scaled', 'TextScaled'}, {'Font', 'FontFace'}, {'Text align X', 'TextXAlignment'}, {'Rich text', 'RichText'}, {'Image color', 'ImageColor3'}, {'Image transp.', 'ImageTransparency'}, {'Scale type', 'ScaleType'}})
+
+		local contentCard = makeCard(4, 'Content')
+		local before = contentCard.n
+		addProps(contentCard, inst, {{'Text', 'Text'}, {'Placeholder', 'PlaceholderText'}, {'Image', 'Image'}, {'Canvas size', 'CanvasSize'}, {'Canvas position', 'CanvasPosition'}})
+		if contentCard.n == before then renderer:DestroySubtree(contentCard.frame) end
+
+		local interact = makeCard(5, 'Interaction')
+		addProps(interact, inst, {{'Active', 'Active'}, {'Interactable', 'Interactable'}, {'Selectable', 'Selectable'}, {'AutoButtonColor', 'AutoButtonColor'}, {'Text editable', 'TextEditable'}, {'Clear on focus', 'ClearTextOnFocus'}, {'Multi line', 'MultiLine'}})
+	end
+
+	if inst:IsA('LuaSourceContainer') then
+		local script = makeCard(2, 'Script')
+		addProps(script, inst, {{'Enabled', 'Enabled'}, {'Disabled', 'Disabled'}, {'RunContext', 'RunContext'}})
+	end
+	if inst:IsA('ValueBase') then
+		local valueCard = makeCard(2, 'Value')
+		addProps(valueCard, inst, {{'Value', 'Value'}})
+	end
+
+	-- what is inside it
+	local counts = {Total = 0, Containers = 0, Buttons = 0, Text = 0, TextBoxes = 0, Images = 0, Scripts = 0, Modifiers = 0}
+	for _, descendant in inst:GetDescendants() do
+		counts.Total += 1
+		if descendant:IsA('GuiButton') then counts.Buttons += 1
+		elseif descendant:IsA('TextBox') then counts.TextBoxes += 1
+		elseif descendant:IsA('TextLabel') then counts.Text += 1
+		elseif descendant:IsA('ImageLabel') or descendant:IsA('ViewportFrame') then counts.Images += 1
+		elseif descendant:IsA('LuaSourceContainer') then counts.Scripts += 1
+		elseif descendant:IsA('UIComponent') then counts.Modifiers += 1
+		elseif descendant:IsA('GuiObject') then counts.Containers += 1
+		end
+	end
+	if counts.Total > 0 then
+		local contains = makeCard(6, 'Contains')
+		for _, item in {{'Descendants', 'Total'}, {'Frames / containers', 'Containers'}, {'Buttons', 'Buttons'}, {'Text labels', 'Text'}, {'Text boxes', 'TextBoxes'}, {'Images', 'Images'}, {'Scripts', 'Scripts'}, {'Layout / modifiers', 'Modifiers'}} do
+			if counts[item[2]] > 0 then addRow(contains, item[1], function() return tostring(counts[item[2]]) end, {static = true}) end
+		end
+	end
+
+	-- what a button does
+	if inst:IsA('GuiButton') then
+		local events = makeCard(7, 'Button Events')
+		if connectionsOf(inst.Activated) == nil then
+			addNote(events, 'Connection info needs an executor that provides getconnections.')
+		else
+			local any = false
+			for _, signalName in {'Activated', 'MouseButton1Click', 'MouseButton1Down', 'MouseButton2Click'} do
+				local list = connectionsOf(inst[signalName])
+				if list and #list > 0 then
+					any = true
+					addRow(events, signalName, function() return string.format('%d connection%s', #list, if #list == 1 then '' else 's') end, {static = true})
+					for index, connection in list do
+						local where = describeConnection(connection)
+						addRow(events, '   #' .. index, function() return where end, {block = false, static = true})
+					end
+				end
+			end
+			if not any then addNote(events, 'Nothing is listening to this button, so clicking it does nothing from a script.') end
+		end
+	end
+
+	-- attributes + tags
+	local attributes = inst:GetAttributes()
+	local tags = CollectionService:GetTags(inst)
+	if next(attributes) or #tags > 0 then
+		local extra = makeCard(8, 'Attributes & Tags')
+		for name in attributes do
+			addRow(extra, name, function() return fmt(inst:GetAttribute(name)) end, {edit = function() openEditor(inst, name, name, true) end})
+		end
+		if #tags > 0 then addRow(extra, 'Tags', function() return table.concat(tags, ', ') end, {static = true}) end
+	end
+
+	-- children (tap to jump)
+	local kids = {}
+	for _, child in safeKids(inst) do
+		if allowed(child) then table.insert(kids, child) end
+	end
+	if #kids > 0 then
+		local childCard = makeCard(9, string.format('Children (%d)', #kids))
+		for index, child in kids do
+			if index > 60 then
+				addNote(childCard, string.format('+ %d more (use the Explorer search)', #kids - 60))
+				break
+			end
+			addLink(childCard, child.ClassName, child.Name, function() selectInstance(child, true) end)
+		end
+	end
+end
+
+function requestInspector()
+	if W.selectedTab == inspectorTab then buildInspector() else inspectorDirty = true end
+end
+
+local function updateLive()
+	for _, entry in liveRows do
+		if entry.update then
+			pcall(entry.update)
+			continue
+		end
+		local ok, text = pcall(entry.get)
+		text = if ok then tostring(text) else '-'
+		if entry.label.Text ~= text then entry.label.Text = text end
+		if entry.swatch and entry.color then
+			local okColor, color = pcall(entry.color)
+			if okColor then entry.swatch.BackgroundColor3 = color end
+		end
+	end
+	if selected and not selected:IsDescendantOf(game) and (headerStatus.Text == '' or headerStatus.Text == holdHint) then
+		headerStatus.Text = 'This instance no longer exists'
+	end
+end
+
+-- ===== Editing popups: hold a value in the Inspector to change it =====
+local Dialog = use('Primitives.Dialog')
+local DS = Styles.Dialog
+local activePopup = nil
+
+local INTEGER_PROPS = {ZIndex = true, LayoutOrder = true, BorderSizePixel = true, TextSize = true, DisplayOrder = true}
+
+local function rangeFor(name)
+	if string.sub(name, -12) == 'Transparency' then return {0, 1} end
+	if name == 'Rotation' then return {-180, 180} end
+	if name == 'TextSize' then return {1, 100} end
+	return nil
+end
+
+local function plainNumber(n)
+	if n == math.floor(n) and math.abs(n) < 1e9 then return string.format('%d', n) end
+	local text = string.format('%.4f', n)
+	text = string.gsub(text, '0+$', '')
+	text = string.gsub(text, '%.$', '')
+	return text
+end
+
+local function setTarget(target, value)
+	local ok, err = pcall(target.set, value)
+	if not ok then notify('Cannot edit: ' .. tostring(err)) end
+	task.defer(function()
+		updateLive()
+		if selected then updateHeader(selected) end
+	end)
+	return ok
+end
+
+-- everything inside a popup fades in/out with the Engine's own Dialog reveal list
+local function popupFade(popup, root)
+	local nodes = root:GetDescendants()
+	table.insert(nodes, root)
+	for _, node in nodes do
+		local props = FADE_PROPS[node.ClassName]
+		if props then
+			for _, property in props do
+				local shownValue = node[property]
+				if shownValue < 1 then
+					node[property] = 1
+					Dialog.fade(popup, node, property, shownValue)
+				end
+			end
+		end
+	end
+end
+
+local function openPopup(spec)
+	if activePopup and not activePopup._closed then activePopup:Close() end
+	local popup = {
+		title = spec.title, subtitle = spec.subtitle, icon = spec.icon or 'pencil', content = spec.content,
+		options = spec.options or {{text = 'Done', style = 'primary'}},
+		dismissable = true, _reveal = {}, _connections = {}, _closed = false,
+	}
+	function popup:_activate(callback)
+		if callback then
+			task.spawn(function()
+				local ok, err = pcall(callback)
+				if not ok then notify('Error: ' .. tostring(err)) end
+			end)
+		end
+		self:Close()
+	end
+	function popup:Close()
+		if self._closed then return end
+		self._closed = true
+		for _, connection in self._connections do pcall(function() connection:Disconnect() end) end
+		self._connections = {}
+		Dialog.hide(renderer, self)
+	end
+	Dialog.build(renderer, popup)
+	if spec.build then
+		local content = renderer:Create('Frame', {Name = 'Editor', Size = UDim2.new(1, 0, 0, spec.height), BackgroundTransparency = 1, BorderSizePixel = 0, LayoutOrder = 2, Parent = popup.card})
+		spec.build(content, popup)
+		popupFade(popup, content)
+		popup.card.Size = UDim2.fromOffset(DS.width, popup.card.Size.Y.Offset + spec.height + DS.gap)
+	end
+	table.insert(popup._connections, popup.backdrop.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then popup:Close() end
+	end))
+	table.insert(popup._connections, UserInputService.InputBegan:Connect(function(input, processed)
+		if not processed and input.KeyCode == Enum.KeyCode.Escape then popup:Close() end
+	end))
+	activePopup = popup
+	task.defer(function() Dialog.show(popup) end)
+	return popup
+end
+
+local function makeField(parent, spec)
+	local field = renderer:Create('Frame', {Name = 'Field', Size = spec.size, Position = spec.position or UDim2.new(), BackgroundColor3 = Colors.White, BackgroundTransparency = 0.92, BorderSizePixel = 0, Parent = parent})
+	renderer:Create('UICorner', {CornerRadius = UDim.new(0, 8), Parent = field})
+	local stroke = renderer:Create('UIStroke', {ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Color = Colors.White, Transparency = 0.85, Parent = field})
+	local multiline = spec.multiline == true
+	local box = renderer:Create('TextBox', {Name = 'Input', Text = spec.text or '', PlaceholderText = spec.placeholder or '', Size = UDim2.new(1, -16, 1, if multiline then -12 else 0), Position = UDim2.fromOffset(8, if multiline then 6 else 0), BackgroundTransparency = 1, TextSize = 14, FontFace = CODE, TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = if multiline then Enum.TextYAlignment.Top else Enum.TextYAlignment.Center, TextWrapped = multiline, MultiLine = multiline, ClearTextOnFocus = false, ClipsDescendants = true, Parent = field}, {TextColor3 = 'ContentColor'})
+	box.Focused:Connect(function()
+		stroke.Color = theme.AccentStroke
+		stroke.Transparency = 0.2
+	end)
+	box.FocusLost:Connect(function()
+		stroke.Color = Colors.White
+		stroke.Transparency = 0.85
+	end)
+	return box, field
+end
+
+local function makePill(parent, text, order, size)
+	local pill = renderer:Create('TextButton', {Name = text, Text = text, TextSize = 13, Size = size, BackgroundColor3 = Colors.White, BackgroundTransparency = 0.92, BorderSizePixel = 0, AutoButtonColor = false, TextTransparency = 0.2, TextTruncate = Enum.TextTruncate.AtEnd, LayoutOrder = order, Parent = parent}, {FontFace = 'Font', TextColor3 = 'ContentColor'})
+	renderer:Create('UICorner', {CornerRadius = UDim.new(0, 8), Parent = pill})
+	return pill
+end
+
+local function paintPill(pill, active, instant)
+	local goals = {
+		BackgroundColor3 = if active then theme.AccentColor else Colors.White,
+		BackgroundTransparency = if active then 0.15 else 0.92,
+		TextTransparency = if active then 0 else 0.2,
+	}
+	if instant then
+		for property, value in goals do pill[property] = value end
+	else
+		Animator.play(pill, presets.Quint_0_15, goals)
+	end
+end
+
+-- click-and-drag helper for sliders / colour maps
+local function bindDrag(hit, onMove, popup)
+	hit.InputBegan:Connect(function(input)
+		local inputType = input.UserInputType
+		if inputType ~= Enum.UserInputType.MouseButton1 and inputType ~= Enum.UserInputType.Touch then return end
+		local moveConnection
+		local function stop()
+			if moveConnection then
+				moveConnection:Disconnect()
+				moveConnection = nil
+			end
+		end
+		onMove(UserInputService:GetMouseLocation())
+		moveConnection = variables.runService.RenderStepped:Connect(function()
+			onMove(UserInputService:GetMouseLocation())
+		end)
+		table.insert(popup._connections, moveConnection)
+		input.Changed:Connect(function()
+			if input.UserInputState == Enum.UserInputState.End or input.UserInputState == Enum.UserInputState.Cancel then stop() end
+		end)
+	end)
+end
+
+local function revertAndDone(target, original)
+	return {{text = 'Cancel', callback = function() setTarget(target, original) end}, {text = 'Done', style = 'primary'}}
+end
+
+local function editText(target)
+	local original = target.get()
+	local multiline = target.multiline or #original > 38 or string.find(original, '\n', 1, true) ~= nil
+	local box
+	local function apply() setTarget(target, box.Text) end
+	openPopup({
+		title = target.title, subtitle = target.subtitle, height = if multiline then 130 else 40,
+		build = function(content, popup)
+			box = makeField(content, {size = UDim2.fromScale(1, 1), text = original, multiline = multiline})
+			box.FocusLost:Connect(function(enterPressed)
+				if enterPressed and not multiline then
+					apply()
+					popup:Close()
+				end
+			end)
+			task.delay(0.45, function()
+				if not popup._closed then box:CaptureFocus() end
+			end)
+		end,
+		options = {{text = 'Cancel'}, {text = 'Apply', style = 'primary', callback = apply}},
+	})
+end
+
+local function editNumber(target)
+	local original = target.get()
+	local range, integer = target.range, target.integer
+	local box, fill, knob
+	local function show(n)
+		box.Text = plainNumber(n)
+		if range then
+			local alpha = math.clamp((n - range[1]) / (range[2] - range[1]), 0, 1)
+			fill.Size = UDim2.new(alpha, 0, 1, 0)
+			knob.Position = UDim2.new(alpha, 0, 0.5, 0)
+		end
+	end
+	local function commit(n)
+		if integer then n = math.floor(n + 0.5) end
+		show(n)
+		setTarget(target, n)
+	end
+	openPopup({
+		title = target.title, subtitle = target.subtitle, height = if range then 84 else 40,
+		build = function(content, popup)
+			box = makeField(content, {size = UDim2.new(1, 0, 0, 36), text = plainNumber(original)})
+			box.FocusLost:Connect(function()
+				local n = tonumber(box.Text)
+				if n then commit(n) else show(target.get()) end
+			end)
+			if range then
+				local track = renderer:Create('Frame', {Name = 'Track', Size = UDim2.new(1, -16, 0, 6), Position = UDim2.fromOffset(8, 62), BackgroundColor3 = Colors.White, BackgroundTransparency = 0.88, BorderSizePixel = 0, Parent = content})
+				renderer:Create('UICorner', {CornerRadius = UDim.new(1, 0), Parent = track})
+				fill = renderer:Create('Frame', {Name = 'Fill', Size = UDim2.fromScale(0, 1), BackgroundColor3 = theme.AccentColor, BorderSizePixel = 0, Parent = track})
+				renderer:Create('UICorner', {CornerRadius = UDim.new(1, 0), Parent = fill})
+				knob = renderer:Create('Frame', {Name = 'Knob', Size = UDim2.fromOffset(16, 16), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), BackgroundColor3 = Colors.White, BorderSizePixel = 0, ZIndex = 2, Parent = track})
+				renderer:Create('UICorner', {CornerRadius = UDim.new(1, 0), Parent = knob})
+				local hit = renderer:Create('TextButton', {Name = 'Hit', Size = UDim2.new(1, 0, 0, 26), Position = UDim2.fromOffset(0, 52), BackgroundTransparency = 1, BorderSizePixel = 0, Text = '', ZIndex = 3, Parent = content})
+				bindDrag(hit, function(pointer)
+					local alpha = math.clamp((pointer.X - track.AbsolutePosition.X) / track.AbsoluteSize.X, 0, 1)
+					local n = range[1] + (range[2] - range[1]) * alpha
+					if integer then n = math.floor(n + 0.5) else n = math.floor(n * 100 + 0.5) / 100 end
+					show(n)
+					setTarget(target, n)
+				end, popup)
+				show(original)
+			end
+		end,
+		options = revertAndDone(target, original),
+	})
+end
+
+local function editBool(target)
+	local pills = {}
+	local function paint(instant)
+		local current = target.get()
+		for flag, pill in pills do paintPill(pill, current == flag, instant) end
+	end
+	openPopup({
+		title = target.title, subtitle = target.subtitle, height = 40,
+		build = function(content)
+			renderer:Create('UIListLayout', {FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder, Parent = content})
+			for index, flag in {true, false} do
+				local pill = makePill(content, if flag then 'True' else 'False', index, UDim2.new(0.5, -4, 1, 0))
+				pills[flag] = pill
+				pill.MouseButton1Click:Connect(function()
+					setTarget(target, flag)
+					paint(false)
+				end)
+			end
+			paint(true)
+		end,
+	})
+end
+
+-- a scrolling grid of options (enums, fonts)
+local function editChoices(target, items, isActive, apply)
+	local pills = {}
+	local function paint(instant)
+		for item, pill in pills do paintPill(pill, isActive(item), instant) end
+	end
+	openPopup({
+		title = target.title, subtitle = target.subtitle, height = math.min(math.ceil(#items / 3) * 36, 216),
+		build = function(content)
+			local list = renderer:Create('ScrollingFrame', {Name = 'Choices', Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 4, ScrollBarImageTransparency = 0.6, ScrollBarImageColor3 = Colors.White, ScrollingDirection = Enum.ScrollingDirection.Y, Parent = content})
+			renderer:Create('UIGridLayout', {CellSize = UDim2.fromOffset(108, 30), CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder, Parent = list})
+			for index, item in items do
+				local pill = makePill(list, item.Name, index, UDim2.fromOffset(108, 30))
+				pills[item] = pill
+				pill.MouseButton1Click:Connect(function()
+					apply(item)
+					paint(false)
+				end)
+			end
+			paint(true)
+		end,
+	})
+end
+
+local function editEnum(target)
+	local items = target.get().EnumType:GetEnumItems()
+	editChoices(target, items, function(item) return target.get() == item end, function(item) setTarget(target, item) end)
+end
+
+local function editFont(target)
+	local items = Enum.Font:GetEnumItems()
+	local function sameFont(item)
+		local ok, font = pcall(Font.fromEnum, item)
+		local current = target.get()
+		return ok and font.Family == current.Family and font.Weight == current.Weight and font.Style == current.Style
+	end
+	editChoices(target, items, sameFont, function(item)
+		local ok, font = pcall(Font.fromEnum, item)
+		if ok then setTarget(target, font) end
+	end)
+end
+
+local function hexOf(color)
+	return string.format('#%02X%02X%02X', math.round(color.R * 255), math.round(color.G * 255), math.round(color.B * 255))
+end
+
+local function parseColor(text)
+	local cleaned = string.gsub(string.gsub(text, '#', ''), '%s', '')
+	if string.match(cleaned, '^%x%x%x%x%x%x$') then
+		return Color3.fromRGB(tonumber(string.sub(cleaned, 1, 2), 16), tonumber(string.sub(cleaned, 3, 4), 16), tonumber(string.sub(cleaned, 5, 6), 16))
+	end
+	local r, g, b = string.match(text, '^%s*(%d+)%s*,%s*(%d+)%s*,%s*(%d+)%s*$')
+	if r then return Color3.fromRGB(math.min(tonumber(r), 255), math.min(tonumber(g), 255), math.min(tonumber(b), 255)) end
+	return nil
+end
+
+local function editColor(target)
+	local original = target.get()
+	local h, s, v = original:ToHSV()
+	local svBox, svDot, hueDot, hexBox, newSwatch
+	local function refresh(apply)
+		local color = Color3.fromHSV(h, s, v)
+		svBox.BackgroundColor3 = Color3.fromHSV(h, 1, 1)
+		svDot.Position = UDim2.fromScale(s, 1 - v)
+		hueDot.Position = UDim2.fromScale(h, 0.5)
+		newSwatch.BackgroundColor3 = color
+		hexBox.Text = hexOf(color)
+		if apply then setTarget(target, color) end
+	end
+	openPopup({
+		title = target.title, subtitle = target.subtitle, height = 172,
+		build = function(content, popup)
+			svBox = renderer:Create('Frame', {Name = 'SV', Size = UDim2.fromOffset(244, 140), BackgroundColor3 = Color3.fromHSV(h, 1, 1), BorderSizePixel = 0, Parent = content})
+			renderer:Create('UICorner', {CornerRadius = UDim.new(0, 8), Parent = svBox})
+			local whiteOverlay = renderer:Create('Frame', {Name = 'White', Size = UDim2.fromScale(1, 1), BackgroundColor3 = Colors.White, BorderSizePixel = 0, Parent = svBox})
+			renderer:Create('UICorner', {CornerRadius = UDim.new(0, 8), Parent = whiteOverlay})
+			renderer:Create('UIGradient', {Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 0), NumberSequenceKeypoint.new(1, 1)}), Parent = whiteOverlay})
+			local blackOverlay = renderer:Create('Frame', {Name = 'Black', Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BorderSizePixel = 0, Parent = svBox})
+			renderer:Create('UICorner', {CornerRadius = UDim.new(0, 8), Parent = blackOverlay})
+			renderer:Create('UIGradient', {Rotation = 90, Transparency = NumberSequence.new({NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(1, 0)}), Parent = blackOverlay})
+			svDot = renderer:Create('Frame', {Name = 'Dot', Size = UDim2.fromOffset(14, 14), AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 3, Parent = svBox})
+			renderer:Create('UICorner', {CornerRadius = UDim.new(1, 0), Parent = svDot})
+			renderer:Create('UIStroke', {ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Color = Colors.White, Thickness = 2, Parent = svDot})
+			local svHit = renderer:Create('TextButton', {Name = 'Hit', Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, Text = '', ZIndex = 4, Parent = svBox})
+
+			local hueBar = renderer:Create('Frame', {Name = 'Hue', Size = UDim2.fromOffset(244, 16), Position = UDim2.fromOffset(0, 152), BackgroundColor3 = Colors.White, BorderSizePixel = 0, Parent = content})
+			renderer:Create('UICorner', {CornerRadius = UDim.new(0, 8), Parent = hueBar})
+			local rainbow = {}
+			for index = 0, 6 do table.insert(rainbow, ColorSequenceKeypoint.new(index / 6, Color3.fromHSV(math.min(index / 6, 0.999), 1, 1))) end
+			renderer:Create('UIGradient', {Color = ColorSequence.new(rainbow), Parent = hueBar})
+			hueDot = renderer:Create('Frame', {Name = 'Dot', Size = UDim2.fromOffset(8, 22), AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = Colors.White, BorderSizePixel = 0, ZIndex = 3, Parent = hueBar})
+			renderer:Create('UICorner', {CornerRadius = UDim.new(0, 4), Parent = hueDot})
+			renderer:Create('UIStroke', {ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Color = Color3.new(0, 0, 0), Transparency = 0.5, Parent = hueDot})
+			local hueHit = renderer:Create('TextButton', {Name = 'Hit', Size = UDim2.new(1, 0, 1, 10), Position = UDim2.fromOffset(0, -5), BackgroundTransparency = 1, BorderSizePixel = 0, Text = '', ZIndex = 4, Parent = hueBar})
+
+			newSwatch = renderer:Create('Frame', {Name = 'New', Size = UDim2.fromOffset(96, 40), Position = UDim2.fromOffset(260, 0), BackgroundColor3 = original, BorderSizePixel = 0, Parent = content})
+			renderer:Create('UICorner', {CornerRadius = UDim.new(0, 8), Parent = newSwatch})
+			renderer:Create('UIStroke', {ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Color = Colors.White, Transparency = 0.8, Parent = newSwatch})
+			local oldSwatch = renderer:Create('Frame', {Name = 'Original', Size = UDim2.fromOffset(96, 40), Position = UDim2.fromOffset(260, 48), BackgroundColor3 = original, BorderSizePixel = 0, Parent = content})
+			renderer:Create('UICorner', {CornerRadius = UDim.new(0, 8), Parent = oldSwatch})
+			renderer:Create('UIStroke', {ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Color = Colors.White, Transparency = 0.8, Parent = oldSwatch})
+			Label.create(renderer, {text = 'new', size = UDim2.fromOffset(96, 14), autoSize = false, position = UDim2.fromOffset(260, 41), align = Enum.TextXAlignment.Center, textSize = 11, textTransparency = 0.55, parent = content})
+			Label.create(renderer, {text = 'original', size = UDim2.fromOffset(96, 14), autoSize = false, position = UDim2.fromOffset(260, 89), align = Enum.TextXAlignment.Center, textSize = 11, textTransparency = 0.55, parent = content})
+			hexBox = makeField(content, {size = UDim2.fromOffset(96, 32), position = UDim2.fromOffset(260, 120), text = hexOf(original)})
+			hexBox.FocusLost:Connect(function()
+				local color = parseColor(hexBox.Text)
+				if color then
+					h, s, v = color:ToHSV()
+					refresh(true)
+				else
+					hexBox.Text = hexOf(Color3.fromHSV(h, s, v))
+				end
+			end)
+
+			bindDrag(svHit, function(pointer)
+				s = math.clamp((pointer.X - svBox.AbsolutePosition.X) / svBox.AbsoluteSize.X, 0, 1)
+				v = 1 - math.clamp((pointer.Y - svBox.AbsolutePosition.Y) / svBox.AbsoluteSize.Y, 0, 1)
+				refresh(true)
+			end, popup)
+			bindDrag(hueHit, function(pointer)
+				h = math.clamp((pointer.X - hueBar.AbsolutePosition.X) / hueBar.AbsoluteSize.X, 0, 0.999)
+				refresh(true)
+			end, popup)
+			refresh(false)
+		end,
+		options = revertAndDone(target, original),
+	})
+end
+
+local function editGrid(target, labels, readValue, writeValue, height)
+	local original = target.get()
+	local fields = {}
+	local function commit()
+		local value = writeValue(fields)
+		if value then setTarget(target, value) end
+	end
+	openPopup({
+		title = target.title, subtitle = target.subtitle, height = height,
+		build = function(content)
+			for index, label in labels do
+				local column, row = (index - 1) % 2, math.floor((index - 1) / 2)
+				Label.create(renderer, {text = label, size = UDim2.fromOffset(170, 14), autoSize = false, position = UDim2.fromOffset(column * 186, row * 52), textSize = 12, textTransparency = 0.5, parent = content})
+				local box = makeField(content, {size = UDim2.fromOffset(170, 30), position = UDim2.fromOffset(column * 186, row * 52 + 16), text = plainNumber(readValue(original, index))})
+				box.FocusLost:Connect(commit)
+				fields[index] = box
+			end
+		end,
+		options = revertAndDone(target, original),
+	})
+end
+
+local function editUDim2(target)
+	editGrid(target, {'X scale', 'X offset', 'Y scale', 'Y offset'},
+		function(value, index)
+			if index == 1 then return value.X.Scale elseif index == 2 then return value.X.Offset elseif index == 3 then return value.Y.Scale end
+			return value.Y.Offset
+		end,
+		function(fields)
+			return UDim2.new(tonumber(fields[1].Text) or 0, math.floor((tonumber(fields[2].Text) or 0) + 0.5), tonumber(fields[3].Text) or 0, math.floor((tonumber(fields[4].Text) or 0) + 0.5))
+		end, 104)
+end
+
+local function editVector2(target)
+	editGrid(target, {'X', 'Y'},
+		function(value, index) return if index == 1 then value.X else value.Y end,
+		function(fields) return Vector2.new(tonumber(fields[1].Text) or 0, tonumber(fields[2].Text) or 0) end, 52)
+end
+
+function openEditor(inst, name, label, isAttribute)
+	local target = {
+		title = label or name,
+		subtitle = inst.Name .. '  (' .. inst.ClassName .. ')',
+		multiline = name == 'Text' or name == 'PlaceholderText',
+		range = rangeFor(name),
+		integer = INTEGER_PROPS[name] == true,
+	}
+	if isAttribute then
+		target.get = function() return inst:GetAttribute(name) end
+		target.set = function(value) inst:SetAttribute(name, value) end
+	else
+		target.get = function() return inst[name] end
+		target.set = function(value) inst[name] = value end
+	end
+	local ok, current = pcall(target.get)
+	if not ok then return end
+	local kind = typeof(current)
+	if kind == 'boolean' then editBool(target)
+	elseif kind == 'number' then editNumber(target)
+	elseif kind == 'string' then editText(target)
+	elseif kind == 'Color3' then editColor(target)
+	elseif kind == 'UDim2' then editUDim2(target)
+	elseif kind == 'Vector2' then editVector2(target)
+	elseif kind == 'Font' then editFont(target)
+	elseif kind == 'EnumItem' then editEnum(target)
+	end
+end
+
+-- ===== Explorer row menu: hold a row for actions =====
+local function isProtected(inst)
+	return inst == game or inst.Parent == game or inst == playerGui or inst == StarterGui or inst == coreGui
+end
+
+local function saveAsRbxm(inst)
+	local save = (getgenv and getgenv().saveinstance) or saveinstance or (syn and syn.saveinstance)
+	if type(save) ~= 'function' then
+		notify('saveinstance is not available in this environment')
+		return
+	end
+	local base = string.gsub(inst.Name, '[^%w_%-%. ]', '_')
+	if base == '' then base = inst.ClassName end
+	local fileName = base .. '.rbxm'
+	notify('Saving ' .. fileName .. '...')
+	task.spawn(function()
+		-- executors differ, so try the common call shapes until one works
+		local attempts = {
+			function() return save({Object = inst, FileName = base, Binary = true, Decompile = false, DecompileMode = 'none', SavePlayers = false, ShutdownWhenDone = false}) end,
+			function() return save({ExtraInstances = {inst}, Mode = 'invalid', FileName = base, Binary = true, Decompile = false}) end,
+			function() return save(inst, fileName) end,
+		}
+		local lastError
+		for _, attempt in attempts do
+			local ok, err = pcall(attempt)
+			if ok then
+				notify('Saved ' .. fileName .. ' (executor workspace folder)')
+				return
+			end
+			lastError = err
+		end
+		notify('Save failed: ' .. tostring(lastError))
+	end)
+end
+
+local function openRowMenu(inst)
+	local protected = isProtected(inst)
+	local actions = {}
+	local function add(text, run, danger)
+		table.insert(actions, {text = text, run = run, danger = danger})
+	end
+	add('Inspect', function()
+		selectInstance(inst, false)
+		showTab(inspectorTab)
+	end)
+	add('Copy path', function()
+		if copyText(pathOf(inst, settings.waitForChild)) then notify('Copied path') else notify('Clipboard not available here') end
+	end)
+	if inst:IsA('GuiObject') then
+		add(if inst.Visible then 'Hide' else 'Show', function() inst.Visible = not inst.Visible end)
+	end
+	if inst:IsA('GuiButton') then
+		add('Fire click', function()
+			local fire = (getgenv and getgenv().firesignal) or firesignal
+			if not fire then notify('Clicking needs an executor with firesignal') return end
+			pcall(fire, inst.MouseButton1Click)
+			pcall(fire, inst.Activated)
+			notify('Fired click on ' .. inst.Name)
+		end)
+	end
+	if countKids(inst) > 0 and not filtering then
+		add('Expand all', function()
+			local count = 0
+			local function visit(node)
+				for _, child in safeKids(node) do
+					if allowed(child) and countKids(child) > 0 then
+						expanded[child] = true
+						count += 1
+						if count < 800 then visit(child) end
+					end
+				end
+			end
+			expanded[inst] = true
+			visit(inst)
+			rebuildEntries()
+		end)
+	end
+	if not protected then
+		add('Clone', function()
+			local copy = inst:Clone()
+			if not copy then notify('Cannot clone this instance') return end
+			copy.Parent = inst.Parent
+			selectInstance(copy, true)
+			notify('Cloned ' .. inst.Name)
+		end)
+		add('Download .rbxm', function() saveAsRbxm(inst) end)
+		add('Delete', function()
+			local gone = selected == inst or (selected ~= nil and selected:IsDescendantOf(inst))
+			inst:Destroy()
+			if gone then
+				selected = nil
+				refreshStrip()
+				requestInspector()
+			end
+			rebuildEntries()
+			notify('Deleted ' .. inst.Name)
+		end, true)
+	end
+
+	-- pick an action, then Done runs it (Cancel closes without doing anything)
+	local chosen = nil
+	local pills = {}
+	local function paint(instant)
+		for action, pill in pills do
+			local active = chosen == action
+			local goals
+			if action.danger then
+				goals = {BackgroundColor3 = theme.ErrorColor, BackgroundTransparency = if active then 0.1 else 0.6, TextTransparency = if active then 0 else 0.1}
+			else
+				goals = {BackgroundColor3 = if active then theme.AccentColor else Colors.White, BackgroundTransparency = if active then 0.15 else 0.92, TextTransparency = if active then 0 else 0.2}
+			end
+			if instant then
+				for property, value in goals do pill[property] = value end
+			else
+				Animator.play(pill, presets.Quint_0_15, goals)
+			end
+		end
+	end
+	local kids = countKids(inst)
+	openPopup({
+		title = inst.Name,
+		subtitle = inst.ClassName .. (if kids > 0 then string.format('  -  %d child%s', kids, if kids == 1 then '' else 'ren') else ''),
+		height = math.min(math.ceil(#actions / 3) * 36, 216),
+		build = function(content)
+			local list = renderer:Create('ScrollingFrame', {Name = 'Choices', Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 4, ScrollBarImageTransparency = 0.6, ScrollBarImageColor3 = Colors.White, ScrollingDirection = Enum.ScrollingDirection.Y, Parent = content})
+			renderer:Create('UIGridLayout', {CellSize = UDim2.fromOffset(108, 30), CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder, Parent = list})
+			for index, action in actions do
+				local pill = makePill(list, action.text, index, UDim2.fromOffset(108, 30))
+				pills[action] = pill
+				pill.MouseButton1Click:Connect(function()
+					chosen = if chosen == action then nil else action
+					paint(false)
+				end)
+			end
+			paint(true)
+		end,
+		options = {
+			{text = 'Cancel'},
+			{text = 'Done', style = 'primary', callback = function()
+				if chosen then chosen.run() end
+			end},
+		},
+	})
+end
+
+explorerHold = function(row, input)
+	if W.hidden or W.animating or picking then return end
+	local entry = row.entry
+	if not entry then return end
+	beginHold(input, function()
+		local inst = entry.inst
+		if not inst.Parent then return end
+		holdConsumed = os.clock()
+		selectInstance(inst, false)
+		openRowMenu(inst)
+	end, function(held)
+		if held then
+			row.frame.BackgroundColor3 = theme.AccentColor
+			row.frame.BackgroundTransparency = 0.82
+		else
+			applyRowVisual(row)
+		end
+	end)
+end
+
+-- hold the name in the header to rename the selected GUI
+do
+	local nameColor = headerName.TextColor3
+	makeHoldable(headerTop, function()
+		if W.hidden or W.animating or not selected then return end
+		openEditor(selected, 'Name', 'Name')
+	end, function(held)
+		headerName.TextColor3 = if held then theme.AccentStroke else nameColor
+	end)
+end
+
+-- double-click the header path to copy it (same flash as the Location rows)
+makeCopyable(headerPath, function()
+	if selected then return pathOf(selected, settings.waitForChild) end
+	return nil
+end)
+
+-- used by the Explorer's Copy Path button
+local function copyPath()
+	if not selected then notify('Select a GUI first') return end
+	if copyText(pathOf(selected, settings.waitForChild)) then notify('Copied path') else notify('Clipboard not available here') end
+end
+
+-- explorer buttons
+createCompactButton(explorerTab, buttonRow, 'Copy Path', 'copy', copyPath)
+createCompactButton(explorerTab, buttonRow, 'Inspect', 'scan-search', function()
+	if not selected then notify('Select a GUI first') return end
+	showTab(inspectorTab)
+end)
+createCompactButton(explorerTab, buttonRow, 'Pick', 'crosshair', startPick)
+createCompactButton(explorerTab, buttonRow, 'Refresh', 'refresh-cw', function()
+	rebuildEntries()
+	buildInspector()
+	notify('Refreshed')
+end)
+
+-- ===== Settings page =====
+local TG = Styles.Toggle
+local function createToggle(name, default, callback)
+	local element = {tab = settingsTab, window = W, name = name, value = default}
+	local function perform()
+		element.value = not element.value
+		Switch.animate(renderer, element)
+		local ok, err = pcall(callback, element.value)
+		if not ok then notify('Settings error: ' .. tostring(err)) end
+	end
+	ButtonBase.buildFull(renderer, element, perform, {
+		style = TG.full,
+		press = TG.press,
+		control = function()
+			Switch.build(renderer, element, element.main, glow)
+			element.functionContainer.Position = TG.full.switchPosition
+			element.functionContainer.AnchorPoint = TG.full.switchAnchor
+		end,
+	})
+	table.insert(shownElements, {page = settingsTab, setShown = function(shown, animate)
+		cardShown(element, shown, animate)
+		Switch.setShown(function(instance, goals, info, tween) reveal(instance, goals, info, tween) end, renderer, element, shown, animate)
+	end})
+	return element
+end
+
+-- ===== Live updates =====
+local staleList = false
+local function hookRoots()
+	for _, connection in rootConnections do pcall(function() connection:Disconnect() end) end
+	table.clear(rootConnections)
+	local function mark(inst)
+		if not settings.live or not alive then return end
+		if inst:IsDescendantOf(W.screenGui) or inst:IsDescendantOf(overlayGui) then return end
+		dirty = true
+		dirtyAt = os.clock()
+	end
+	for _, r in roots() do
+		table.insert(rootConnections, r.DescendantAdded:Connect(mark))
+		table.insert(rootConnections, r.DescendantRemoving:Connect(mark))
+	end
+end
+
+createToggle('Include StarterGui', false, function(s)
+	settings.includeStarter = s
+	hookRoots()
+	rebuildEntries()
+end)
+createToggle('Include CoreGui / Hidden GUIs', false, function(s)
+	settings.includeCore = s
+	hookRoots()
+	rebuildEntries()
+end)
+createToggle('Show UI Modifiers', false, function(s)
+	settings.showModifiers = s
+	rebuildEntries()
+	buildInspector()
+end)
+createToggle('Show Scripts', true, function(s)
+	settings.showScripts = s
+	rebuildEntries()
+	buildInspector()
+end)
+createToggle('Live Updates', true, function(s) settings.live = s end)
+createToggle('Highlight Selected GUI', true, function(s) settings.highlight = s end)
+createToggle('Highlight On Hover', true, function(s) settings.hoverHighlight = s end)
+createToggle('WaitForChild Paths', false, function(s)
+	settings.waitForChild = s
+	refreshStrip()
+	buildInspector()
+end)
+createToggle('Auto-Copy Path On Select', false, function(s) settings.autoCopy = s end)
+
+-- ===== Tabs and top bar =====
+for _, tab in tabs do NavItem.build(renderer, tab, layout) end
+
+local searching = false
+local states = Styles.NavItem.states.top
+local function tabVisual(tab, name, tween)
+	NavItem.applyVisual(tab, states[name], tween)
+end
+
+local function refreshTabVisuals(tween)
+	for _, tab in tabs do
+		tabVisual(tab, if searching then 'hidden' elseif W.selectedTab == tab then 'selected' else 'unselected', tween)
+	end
+end
+
+local actions = {}
+local function createAction(name, icon, order, callback)
+	local action = {name = name}
+	IconButton.build(renderer, action, {name = name, icon = icon, parent = W.actionContainer, order = order})
+	action.lit = false
+	local function rest()
+		if W.hidden or W.animating then return end
+		if action.lit then return end
+		IconButton.fade(action, 'rest')
+	end
+	IconButton.wire(renderer, action, {
+		canHover = function() return not W.animating and not W.hidden end,
+		onClick = function() task.spawn(function() pcall(callback) rest() end) end,
+		onLeave = rest,
+	})
+	function action.setLit(lit)
+		action.lit = lit
+		Animator.play(action.iconLabel, presets.Quint_0_25, {ImageTransparency = if lit then Styles.Search.action.litTransparency else Styles.Action.fade.rest})
+	end
+	actions[name] = action
+	return action
+end
+
+-- ===== Search (same flow as the Devconsole, filters the Explorer list) =====
+local SEARCH_TWEEN = presets.Quint_0_25
+
+local function closeSearch()
+	if not searching then return end
+	searching = false
+	W._searching = false
+	W.searchInput.Text = ''
+	W.searchInput:ReleaseFocus()
+	query = ''
+	scheduleRebuild(0)
+	SearchBar.fade(W, false, SEARCH_TWEEN)
+	task.delay(SEARCH_TWEEN.Time, function()
+		if not searching then W.searchPill.Visible = false end
+	end)
+	W.tabList.Visible = true
+	refreshTabVisuals(SEARCH_TWEEN)
+	actions.Search.setLit(false)
+end
+
+local function openSearch()
+	if searching or W.hidden or W.animating then return end
+	if W.selectedTab ~= explorerTab then showTab(explorerTab) end
+	searching = true
+	W._searching = true
+	refreshTabVisuals(SEARCH_TWEEN)
+	task.delay(SEARCH_TWEEN.Time, function()
+		if searching then W.tabList.Visible = false end
+	end)
+	W.searchPill.Visible = true
+	SearchBar.fade(W, true, SEARCH_TWEEN)
+	W.searchInput:CaptureFocus()
+	actions.Search.setLit(true)
+end
+
+function showTab(tab)
+	if searching and tab ~= explorerTab then closeSearch() end
+	if tab == inspectorTab and inspectorDirty then buildInspector() end
+	if tab ~= settingsTab then lastTab = tab end
+	W.selectedTab = tab
+	W.elementsLayout:JumpTo(tab.tabPage)
+	actions.Settings.setLit(tab == settingsTab)
+	refreshTabVisuals(presets.Quint_0_4)
+	reveal(W.bottomFade, {BackgroundTransparency = if tab ~= explorerTab and not W.hidden then 0 else 1}, presets.Quint_0_25, presets.Quint_0_25)
+	if tab ~= settingsTab then Page.spinGradients(tab) end
+	if tab == explorerTab and staleList then
+		staleList = false
+		rebuildEntries()
+	end
+	if tab == inspectorTab then updateLive() end
+end
+
+local function toggleSettings()
+	if W.hidden then return end
+	if W.selectedTab == settingsTab then showTab(lastTab) else showTab(settingsTab) end
+end
+
+for _, tab in tabs do
+	renderer:Connect(tab.topbarItemInteract.MouseButton1Click, function()
+		if W.hidden or W.animating then return end
+		if W.selectedTab ~= tab then showTab(tab) end
+	end)
+	renderer:Connect(tab.topbarItemInteract.MouseEnter, function()
+		if W.hidden or W.animating or searching then return end
+		if W.selectedTab ~= tab then
+			tabVisual(tab, 'hover', Styles.Page.tween.hover)
+			Page.spinGradients(tab)
+		end
+	end)
+	renderer:Connect(tab.topbarItemInteract.MouseLeave, function()
+		if W.hidden or W.animating or searching then return end
+		if W.selectedTab ~= tab then tabVisual(tab, 'unselected', Styles.Page.tween.hover) end
+	end)
+end
+
+-- ===== Show / hide =====
+local function clampedPosition(position)
+	if position.X.Scale ~= 0 or position.Y.Scale ~= 0 then return position end
+	local screen, halfX, halfY, margin = W.screenGui.AbsoluteSize, SIZE.X.Offset / 2, SIZE.Y.Offset / 2, 8
+	local x = math.clamp(position.X.Offset, halfX + margin, math.max(halfX + margin, screen.X - halfX - margin))
+	local y = math.clamp(position.Y.Offset, halfY + margin, math.max(halfY + margin, screen.Y - halfY - margin))
+	if x == position.X.Offset and y == position.Y.Offset then return position end
+	return UDim2.fromOffset(x, y)
+end
+
+local function setContentVisible(visible)
+	W.elements.Visible = visible
+	W.tabList.Visible = visible and not searching
+end
+
+local function fadeSurfaces(shown, tween)
+	reveal(W.windowShadow, {Transparency = if shown then 0.6 else 1}, tween, tween)
+	reveal(W.windowStroke, {Transparency = if shown then 0.95 else 1}, tween, tween)
+	reveal(W.bottomFade, {BackgroundTransparency = if shown and W.selectedTab ~= explorerTab then 0 else 1}, tween, tween)
+end
+
+local function fadeTopbar(shown, tween)
+	reveal(W.title, {TextTransparency = if shown then 0 else 1}, tween, tween)
+	for _, action in actions do
+		if action.lit and shown then
+			reveal(action.iconLabel, {ImageTransparency = Styles.Search.action.litTransparency}, tween, tween)
+		else
+			reveal(action.iconLabel, {ImageTransparency = if shown then Styles.Action.fade.rest else 1}, tween, tween)
+		end
+	end
+	if shown then
+		W.tabList.Visible = not searching
+		for _, tab in tabs do tab.topbarItem.Visible = true end
+		refreshTabVisuals(tween)
+		if searching then
+			W.searchPill.Visible = true
+			SearchBar.fade(W, true, tween)
+		end
+	else
+		for _, tab in tabs do tabVisual(tab, 'hidden', tween) end
+		if searching then SearchBar.fade(W, false, tween) end
+	end
+end
+
+local function revealElements(shown, animate, stagger)
+	for _, entry in shownElements do
+		entry.setShown(shown, animate)
+		if shown and animate and stagger and entry.page == W.selectedTab then task.wait(stagger) end
+	end
+end
+
+local function collapsedRect()
+	local size = if W.showIconOnly then UDim2.fromOffset(50, 50) else COLLAPSED_SIZE
+	if W._collapsedPosition then return W._collapsedPosition, size end
+	return UDim2.new(COLLAPSED_POSITION.X.Scale, COLLAPSED_POSITION.X.Offset, COLLAPSED_POSITION.Y.Scale, COLLAPSED_POSITION.Y.Offset + size.Y.Offset / 2), size
+end
+
+function W.Hide()
+	if W.animating or W.hidden then return end
+	W.animating = true
+	W.hidden = true
+	if picking then stopPick() end
+	if activePopup and not activePopup._closed then activePopup:Close() end
+	hoverInst = nil
+	W.collapsedInteract.Visible = false
+	W._restorePosition = W.main.Position
+	local position, size = collapsedRect()
+	local fast, move, corner, face = presets.Quint_0_18, presets.ExpoInOut_0_35, presets.ExpoInOut_0_35, presets.Quint_0_2
+	Animator.play(dragBar.dragCosmetic, fast, {Size = UDim2.fromOffset(0, 4), BackgroundTransparency = 1})
+	task.delay(0.18, function()
+		if W.hidden then dragBar.drag.Visible = false end
+	end)
+	fadeSurfaces(false, fast)
+	fadeTopbar(false, fast)
+	revealElements(false, true)
+	local tween = Animator.play(W.main, move, {Size = size, Position = position})
+	tween.Completed:Connect(function()
+		if W.unloaded or not W.hidden then return end
+		W._collapsedShown = true
+		W.collapsedInteract.Visible = true
+		W.animating = false
+	end)
+	Animator.play(W.windowCorner, corner, {CornerRadius = UDim.new(1, 0)})
+	task.delay(0.18, function()
+		if not W.hidden then return end
+		W.topbar.Visible = false
+		setContentVisible(false)
+		CollapsedFace.setShown(W, true, face)
+	end)
+end
+
+local function restore()
+	local position = clampedPosition(W._restorePosition or UDim2.new(0.5, 0, 0.5, 0))
+	W._restorePosition = position
+	local move, corner, fade = presets.ExpoInOut_0_35, presets.ExpoInOut_0_35, presets.Expo_0_28
+	CollapsedFace.setShown(W, false, presets.Quint_0_15)
+	local tween = Animator.play(W.main, move, {Size = SIZE, Position = position})
+	tween.Completed:Connect(function()
+		if W.hidden or W.unloaded then return end
+		W._collapsedShown = false
+	end)
+	Animator.play(W.windowCorner, corner, {CornerRadius = theme.CornerRoundness})
+	task.delay(0.22, function()
+		if W.hidden or W.unloaded then return end
+		W.topbar.Visible = true
+		setContentVisible(true)
+		fadeSurfaces(true, fade)
+		fadeTopbar(true, fade)
+		task.spawn(revealElements, true, true, 0.03)
+	end)
+	task.delay(0.22, function()
+		if W.hidden or W.unloaded then return end
+		syncDragBar()
+		dragBar.dragCosmetic.Size = UDim2.fromOffset(0, 4)
+		dragBar.dragCosmetic.BackgroundTransparency = 1
+		dragBar.drag.Visible = true
+		Animator.play(dragBar.dragCosmetic, move, {Size = UDim2.fromOffset(100, 4), BackgroundTransparency = 0.7})
+	end)
+	task.delay(0.6, function() W.animating = false end)
+end
+
+local function firstShow()
+	setContentVisible(true)
+	W.main.Visible = true
+	Animator.play(W.main, presets.ExpoInOut_1, {BackgroundTransparency = 0, Size = SIZE})
+	task.wait(0.85)
+	if W.unloaded then return end
+	fadeSurfaces(true, presets.Expo_0_6)
+	task.wait(0.3)
+	if W.unloaded then return end
+	fadeTopbar(true, presets.Expo_0_4)
+	task.wait(0.1)
+	task.spawn(revealElements, true, true, 0.03)
+	task.wait(1)
+	if W.unloaded then return end
+	syncDragBar()
+	dragBar.drag.Visible = true
+	Animator.play(dragBar.dragCosmetic, presets.Expo_0_6, {BackgroundTransparency = 0.7})
+	Animator.play(dragBar.dragCosmetic, presets.Expo_1, {Size = UDim2.fromOffset(100, 4)})
+	W.animating = false
+end
+
+function W.Show()
+	if W.animating or not W.hidden then return end
+	W.animating = true
+	W.hidden = false
+	W.collapsedInteract.Visible = false
+	if W._hasShownOnce then restore() else W._hasShownOnce = true firstShow() end
+end
+
+function W.ToggleHide()
+	if W.animating then return end
+	if W.hidden then W.Show() else W.Hide() end
+end
+
+-- top bar, left to right (same layout as Stewfield): minimise, search, settings, close
+local closePopup
+local function confirmClose()
+	if W.unloaded or (closePopup and not closePopup._closed) then return end
+	closePopup = openPopup({
+		title = 'Close GUI Inspector?', subtitle = 'This cannot be undone', content = 'This destroys the window.', icon = Styles.Icons.close,
+		options = {
+			{text = 'Cancel', style = 'neutral'},
+			{text = 'Destroy', style = 'danger', callback = function() task.defer(function() W.Destroy() end) end},
+		},
+	})
+end
+createAction('Close', Styles.Icons.close, 1, confirmClose)
+createAction('Settings', Styles.Icons.settings, 2, toggleSettings)
+createAction('Search', Styles.Icons.search, 3, function()
+	if searching then closeSearch() else openSearch() end
+end)
+createAction('Minimise', Styles.Icons.minimise, 4, function() W.ToggleHide() end)
+
+-- ===== Reopen pill + dragging (same behavior as the Devconsole) =====
+CollapsedFace.build(renderer, W)
+do
+	local collapsedPressed, collapsedMoved, grabOffset, startMouse = false, false, Vector2.zero, Vector2.zero
+	local dragThreshold = Styles.Collapsed.dragThreshold
+	local function inset()
+		if W.screenGui and W.screenGui.IgnoreGuiInset then return variables.guiService:GetGuiInset() end
+		return Vector2.zero
+	end
+	renderer:Connect(W.collapsedInteract.InputBegan, function(input, processed)
+		if processed or not W.hidden or W.animating then return end
+		local kind = input.UserInputType.Name
+		if kind ~= 'MouseButton1' and kind ~= 'Touch' then return end
+		collapsedPressed, collapsedMoved = true, false
+		startMouse = UserInputService:GetMouseLocation()
+		grabOffset = W.main.AbsolutePosition + W.main.AbsoluteSize * W.main.AnchorPoint - startMouse
+	end)
+	renderer:Connect(UserInputService.InputEnded, function(input)
+		local kind = input.UserInputType.Name
+		if kind ~= 'MouseButton1' and kind ~= 'Touch' then return end
+		if not collapsedPressed then return end
+		collapsedPressed = false
+		if collapsedMoved then
+			W._collapsedPosition = W.main.Position
+			return
+		end
+		W.ToggleHide()
+	end)
+	renderer:Connect(UserInputService.WindowFocusReleased, function() collapsedPressed = false end)
+	renderer:Connect(variables.runService.RenderStepped, function()
+		if not collapsedPressed then return end
+		if not W.hidden or W.animating then collapsedPressed = false return end
+		local mouse = UserInputService:GetMouseLocation()
+		if not collapsedMoved and (mouse - startMouse).Magnitude < dragThreshold then return end
+		collapsedMoved = true
+		local target = mouse + grabOffset + inset()
+		W.main.Position = UDim2.fromOffset(target.X, target.Y)
+	end)
+end
+
+do
+	local DS = Styles.DragBar
+	local dragging, grabOffset = false, Vector2.zero
+	local inset = Vector2.zero
+	if W.screenGui.IgnoreGuiInset then inset = variables.guiService:GetGuiInset() end
+
+	local function targets()
+		local mouse = UserInputService:GetMouseLocation() + grabOffset + inset
+		local x, y = mouse.X, mouse.Y
+		local main, screen, margin = W.main.AbsoluteSize, W.screenGui.AbsoluteSize, DS.screenMargin
+		local halfX, halfY = main.X / 2, main.Y / 2
+		x = math.clamp(x, halfX + margin, math.max(halfX + margin, screen.X - halfX - margin))
+		y = math.clamp(y, halfY + margin, math.max(halfY + margin, screen.Y - halfY - margin))
+		return UDim2.fromOffset(x, y), UDim2.fromOffset(x, y + (W.main.Size.Y.Offset / 2 + DS.gap))
+	end
+
+	local function interactive() return not W.animating and not W.hidden end
+
+	renderer:Connect(dragBar.drag.MouseEnter, function()
+		if not dragging and not W.hidden then DragBar.hover(dragBar, true) end
+	end)
+	renderer:Connect(dragBar.drag.MouseLeave, function()
+		if not dragging and not W.hidden then DragBar.hover(dragBar, false) end
+	end)
+
+	local function release()
+		if not dragging then return end
+		dragging = false
+		if not interactive() then return end
+		local mainPosition, barPosition = targets()
+		DragBar.release(dragBar, mainPosition, barPosition)
+	end
+
+	renderer:Connect(dragBar.dragInteract.InputBegan, function(input, processed)
+		if processed then return end
+		local kind = input.UserInputType.Name
+		if kind ~= 'MouseButton1' and kind ~= 'Touch' then return end
+		if not interactive() then return end
+		dragging = true
+		if W.screenGui.IgnoreGuiInset then inset = variables.guiService:GetGuiInset() end
+		grabOffset = W.main.AbsolutePosition + W.main.AbsoluteSize * W.main.AnchorPoint - UserInputService:GetMouseLocation()
+		DragBar.press(dragBar)
+	end)
+	renderer:Connect(UserInputService.InputEnded, function(input)
+		local kind = input.UserInputType.Name
+		if kind == 'MouseButton1' or kind == 'Touch' then release() end
+	end)
+	renderer:Connect(UserInputService.WindowFocusReleased, release)
+	renderer:Connect(variables.runService.RenderStepped, function(dt)
+		if not dragging then return end
+		if not interactive() then release() return end
+		local mainTarget, barTarget = targets()
+		DragBar.follow(dragBar, mainTarget, barTarget, dt)
+	end)
+end
+
+-- ===== Ticker: highlight every frame, everything else 4x per second =====
+do
+	local accumulator = 0
+	renderer:Connect(variables.runService.RenderStepped, function(dt)
+		if not alive then return end
+		updateHighlight()
+		accumulator += dt
+		if accumulator < 0.25 then return end
+		accumulator = 0
+		if W.hidden or W.animating then return end
+		if dirty and os.clock() - dirtyAt > 0.3 then
+			dirty = false
+			if W.selectedTab == explorerTab then rebuildEntries() else staleList = true end
+		end
+		if W.selectedTab == explorerTab then
+			refreshRows()
+		elseif W.selectedTab == inspectorTab then
+			updateLive()
+		end
+	end)
+end
+
+-- ===== Destroy =====
+function W.Destroy()
+	if W.unloaded then return end
+	W.unloaded = true
+	alive = false
+	for _, connection in rootConnections do
+		pcall(function() connection:Disconnect() end)
+	end
+	table.clear(rootConnections)
+	for _, connection in renderer.connections do
+		pcall(function() connection:Disconnect() end)
+	end
+	table.clear(renderer.connections)
+	if W.screenGui then W.screenGui:Destroy() end
+	if activePopup and activePopup.screenGui then activePopup.screenGui:Destroy() end
+	if overlayGui then overlayGui:Destroy() end
+	if registry.GuiInspector == W then registry.GuiInspector = nil end
+end
+
+registry.GuiInspector = W
+
+-- ===== Open =====
+hookRoots()
+refreshChips(true)
+rebuildEntries()
+buildInspector()
+revealElements(false, false)
+task.defer(function()
+	W.Show()
+end)
+
+end)()
+
+return W
+end, function(err)
+	return debug.traceback(tostring(err), 2)
+end)
+
+if not __ok then
+	local message = tostring(__result)
+	warn('[GuiInspector] failed to start:\n' .. message)
+	pcall(function()
+		local clip = (getgenv and getgenv().setclipboard) or setclipboard
+		if clip then clip('[GuiInspector] ' .. message) end
+	end)
+	pcall(function()
+		game:GetService('StarterGui'):SetCore('SendNotification', {Title = 'GuiInspector failed to start', Text = string.sub(message, 1, 190) .. ' (full error copied to clipboard)', Duration = 20})
+	end)
+	return nil
+end
+return __result
