@@ -1377,9 +1377,8 @@ N['gen2/Stewfield/components/window'] = Runtime.module(N['gen2/Stewfield/compone
 	I._closePopup=I:Popup{title='Close interface?',subtitle='This cannot be undone',content='This destroys the window.',icon=ai.icons.close,options={{text='Cancel',style='neutral'},{text='Destroy',style='danger',callback=function()task.defer(function()I:Unload()end)end}}}
 end function h.Popup(I,J)if I.unloaded then return end return ac(ab.Parent.popup).new(I,J)end function h.Hide(I)if I.
 				animating or I.hidden then return end if I._searching then d.close(I,{showTabs=false,jumpTo=I.selectedTab and I.
-				selectedTab.tabPage})end if I._recordingKeybind then I._recordingKeybind:_stopRecording()end I.animating=true I.
-			_revealing=true I.hidden=true I.collapsedInteract.Visible=false if I.minimised then I.minimised=false af.assign(I.
-				minimiseAction.iconLabel,'Image',ai.icons.minimise)end I._restorePosition=I.main.Position local J,K=I:_collapsedRect()
+				selectedTab.tabPage})end if I._recordingKeybind then I._recordingKeybind:_stopRecording()end if I._closePopup and not I._closePopup._closed then I._closePopup:Close()end I.animating=true I.
+			_revealing=true I.hidden=true I.collapsedInteract.Visible=false if I.minimised then I.minimised=false end I._restorePosition=I.main.Position local J,K=I:_collapsedRect()
 			local L,M,N,O=Animator.presets.Quint_0_18,Animator.presets.ExpoInOut_0_35,Animator.presets.ExpoInOut_0_35,
 			Animator.presets.Quint_0_2 Animator.play(I.drag.dragCosmetic,L,{Size=
 				UDim2.fromOffset(0,4),BackgroundTransparency=1})task.delay(0.18,function()if not I.hidden then return end I.drag.
@@ -1391,14 +1390,13 @@ end function h.Popup(I,J)if I.unloaded then return end return ac(ab.Parent.popup
 				_setContentVisible(false)c.setCollapsedShown(I,true,O)end)end function h.ToggleHide(I)if I.animating then return end if
 					I.hidden then I:Show()else I:Hide()end end function h.ToggleMinimise(I)if I.animating or I.hidden then return end if I.
 					_searching then d.close(I,{showTabs=true})end I.animating=true local J,K=Animator.presets.Expo_0_5,Animator.presets.Expo_0_4 if I.minimised then I.
-					minimised=false af.assign(I.minimiseAction.iconLabel,'Image',ai.icons.minimise)Animator.play(I.main,J,{Size=I.
+					minimised=false Animator.play(I.main,J,{Size=I.
 						size})I:_fadeSurfaces(true,K)Animator.play(I.drag.drag,J,{Position=UDim2.new(I.main.Position.X.Scale,I.
 						main.Position.X.Offset,I.main.Position.Y.Scale,I.main.Position.Y.Offset+I.size.Y.Offset/2+15)})task.delay(0.2,
 						function()if I.minimised or I.hidden then return end I:_setContentVisible(true)for L,M in pairs(I.tabs)do if not M.
 									neglectSelector and M.topbarItem then M.topbarItem.Visible=true M:_applyVisual(if I.selectedTab==M then'selected'else
 									'unselected',K)end end I:_setTabSectionsVisible(true)I:_setTabSectionsShown(true,K)I:_revealElements(0.035,0.4)end)task.
-					delay(0.5,function()I.animating=false end)else I.minimised=true af.assign(I.minimiseAction.iconLabel,'Image',ai.icons.
-					maximise)I:_fadeSelectedElementsOut()for L,M in pairs(I.tabs)do if not M.neglectSelector and M.topbarItem then M:
+					delay(0.5,function()I.animating=false end)else I.minimised=true I:_fadeSelectedElementsOut()for L,M in pairs(I.tabs)do if not M.neglectSelector and M.topbarItem then M:
 							_applyVisual('hidden',K)end end I:_setTabSectionsShown(false,K)task.delay(0.3,function()if not I.minimised then return
 						end I:_setContentVisible(false)for L,M in pairs(I.tabs)do if not M.neglectSelector and M.topbarItem then M.topbarItem.
 								Visible=false end end I:_setTabSectionsVisible(false)end)I:_fadeSurfaces(false,K)Animator.play(I.main,J,{Size=
@@ -2792,16 +2790,6 @@ N['gen2/Stewfield/components/search'] = Runtime.module(N['gen2/Stewfield/compone
 			i._searchUnits = {}
 		end
 
-		-- The input fades in from fully transparent. If that fade is ever cut short or skipped the typed text
-		-- stays invisible while the search still works, so re-assert the shown value once the fade is over.
-		local function ensureInputVisible(i)
-			local box = i.searchInput
-			if not (i._searching and box and box.Parent) then return end
-			if os.clock() - (i._searchOpenedAt or 0) < ak.Time + 0.05 then return end
-			local want = Styles.Search.shown.input
-			if box.TextTransparency > want + 0.01 then box.TextTransparency = want end
-		end
-
 		function aj.open(i)
 			if i._searching or i.minimised or not i:_interactive() then return end
 			i._searching = true
@@ -2813,10 +2801,11 @@ N['gen2/Stewfield/components/search'] = Runtime.module(N['gen2/Stewfield/compone
 				if i._searching and i.layout.mode ~= 'sidebar' then i.tabList.Visible = false end
 			end)
 			i.searchPill.Visible = true
-			i._searchOpenedAt = os.clock()
 			i.searchInput.PlaceholderText = if i.settings and i.settings.searchMode == 'Search tabs' then 'Search tabs' else i._searchPlaceholder
+			-- The box takes focus while its text is still fading in from fully transparent, and a box focused in
+			-- that state keeps typed text invisible until focus is lost and regained. Make the text visible first.
+			i.searchInput.TextTransparency = Styles.Search.shown.input
 			SearchBar.fade(i, true, ak)
-			task.delay(ak.Time + 0.1, function() ensureInputVisible(i) end)
 			i.searchInput:CaptureFocus()
 			Animator.play(i.searchAction.iconLabel, ak, {ImageTransparency = am})
 		end
@@ -2855,7 +2844,7 @@ N['gen2/Stewfield/components/search'] = Runtime.module(N['gen2/Stewfield/compone
 			SearchBar.build(i.renderer, i)
 			i._searchPlaceholder = i.searchInput.PlaceholderText
 			i:Connect(i.searchInput:GetPropertyChangedSignal'Text', function()
-				if i._searching then ensureInputVisible(i) filter(i, i.searchInput.Text) end
+				if i._searching then filter(i, i.searchInput.Text) end
 			end)
 			i.searchAction = ai.new(i, {name = 'Search', icon = ag.icons.search, order = 3, callback = function() aj.toggle(i) end})
 			i.searchAction.isLit = function() return i._searching end
