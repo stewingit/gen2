@@ -2433,6 +2433,29 @@ function W.ToggleHide()
 	if W.hidden then W.Show() else W.Hide() end
 end
 
+-- Animated close, used by the Destroy button: everything fades out quickly while the window folds up
+-- to a line, then the window is torn down. W.Destroy stays the instant teardown (used when reloading).
+function W.Close()
+	if W.unloaded or W.closing then return end
+	W.closing = true
+	W.animating = true
+	if picking then stopPick() end
+	if activePopup and not activePopup._closed then activePopup:Close() end
+	hoverInst = nil
+	local quick = presets.Quint_0_18
+	pcall(function()
+		fadeSurfaces(false, quick)
+		fadeTopbar(false, quick)
+		revealElements(false, true)
+		Animator.play(dragBar.dragCosmetic, quick, {Size = UDim2.fromOffset(0, 4), BackgroundTransparency = 1})
+		Animator.play(W.main, presets.ExpoInOut_0_35, {
+			Size = UDim2.fromOffset(W.main.Size.X.Offset, 0), BackgroundTransparency = 1,
+		})
+	end)
+	task.wait(0.4)
+	W.Destroy()
+end
+
 -- top bar, left to right (same layout as Stewfield): minimise, search, settings, close
 local closePopup
 local function confirmClose()
@@ -2441,7 +2464,7 @@ local function confirmClose()
 		title = 'Close GUI Inspector?', subtitle = 'This cannot be undone', content = 'This destroys the window.', icon = Styles.Icons.close,
 		options = {
 			{text = 'Cancel', style = 'neutral'},
-			{text = 'Destroy', style = 'danger', callback = function() task.defer(function() W.Destroy() end) end},
+			{text = 'Destroy', style = 'danger', callback = function() task.defer(function() W.Close() end) end},
 		},
 	})
 end
