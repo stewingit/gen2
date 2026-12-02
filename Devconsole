@@ -932,6 +932,27 @@ function W.ToggleHide()
 	if W.hidden then W.Show() else W.Hide() end
 end
 
+-- Animated close, used by the Destroy button: everything fades out quickly while the window folds up
+-- to a line, then the window is torn down. W.Destroy stays the instant teardown (used when reloading).
+function W.Close()
+	if W.unloaded or W.closing then return end
+	W.closing = true
+	W.animating = true
+	dismissClosePopup()
+	local quick = presets.Quint_0_18
+	pcall(function()
+		fadeSurfaces(false, quick)
+		fadeTopbar(false, quick)
+		revealElements(false, true)
+		Animator.play(dragBar.dragCosmetic, quick, {Size = UDim2.fromOffset(0, 4), BackgroundTransparency = 1})
+		Animator.play(W.main, presets.ExpoInOut_0_35, {
+			Size = UDim2.fromOffset(W.main.Size.X.Offset, 0), BackgroundTransparency = 1,
+		})
+	end)
+	task.wait(0.4)
+	W.Destroy()
+end
+
 -- Same layout as Stewfield, left to right: minus (hides the window), search, settings, close (asks first).
 local function confirmClose()
 	if W.unloaded or W.hidden or W.animating then return end
@@ -943,7 +964,7 @@ local function confirmClose()
 		icon = Styles.Icons.close,
 		options = {
 			{text = 'Cancel', style = 'neutral'},
-			{text = 'Destroy', style = 'danger', callback = function() task.defer(W.Destroy) end},
+			{text = 'Destroy', style = 'danger', callback = function() task.defer(W.Close) end},
 		},
 		_reveal = {},
 		_connections = {},
