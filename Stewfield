@@ -1371,10 +1371,42 @@ N['gen2/Stewfield/components/window'] = Runtime.module(N['gen2/Stewfield/compone
 				end J=if typeof(J)=='table'then J else{}local K=J.position or J.Position or'Top'local L=typeof(K)~='string'or K:lower()
 				~='bottom'J.position=if L then'Top'else'Bottom'local M=if L then'_toastsTop'else'_toastsBottom'local N=I[M]if not N then
 					N=WindowFrame.toasts(I.renderer,I,L) I[M]=N if L then D(I,false)end end return ac(ab.Parent.toast).new(I,J,N)end
+		-- Animated close, used by the Destroy button: everything fades out quickly while the window folds up
+		-- to a line, then the window is unloaded. Unload stays the instant teardown.
+		function h.Close(I)
+	if I.unloaded or I.closing then return end
+	I.closing=true
+	if I._searching then d.close(I,{showTabs=false,jumpTo=I.selectedTab and I.selectedTab.tabPage})end
+	if I._recordingKeybind then I._recordingKeybind:_stopRecording()end
+	if I._closePopup and not I._closePopup._closed then I._closePopup:Close()end
+	I.animating=true
+	I._revealing=true
+	I.collapsedInteract.Visible=false
+	local quick=Animator.presets.Quint_0_18
+	pcall(function()
+		Animator.play(I.drag.dragCosmetic,quick,{Size=UDim2.fromOffset(0,4),BackgroundTransparency=1})
+		I:_fadeSurfaces(false,quick)
+		if I.title then Animator.play(I.title,quick,{TextTransparency=1})end
+		if I.subtitle then Animator.play(I.subtitle,quick,{TextTransparency=1})end
+		if I.topbarIcon then Animator.play(I.topbarIcon,quick,{ImageTransparency=1})end
+		for _,action in ipairs(I.actionContainer:GetChildren())do
+			if action:IsA'Frame'then Animator.play(action.ImageLabel,quick,{ImageTransparency=1})end
+		end
+		for _,tag in I.tags do tag:_setShown(false,quick)end
+		for _,tab in pairs(I.tabs)do
+			if not tab.neglectSelector and tab.topbarItem then tab:_applyVisual('hidden',quick)end
+		end
+		I:_setTabSectionsShown(false,quick)
+		I:_fadeSelectedElementsOut()
+		Animator.play(I.main,Animator.presets.ExpoInOut_0_35,{Size=UDim2.fromOffset(I.main.Size.X.Offset,0),BackgroundTransparency=1})
+	end)
+	task.wait(0.4)
+	I:Unload()
+end
 		function h._confirmClose(I)
 	if I.unloaded then return end
 	if I._closePopup and not I._closePopup._closed then return end
-	I._closePopup=I:Popup{title='Close interface?',subtitle='This cannot be undone',content='This destroys the window.',icon=ai.icons.close,options={{text='Cancel',style='neutral'},{text='Destroy',style='danger',callback=function()task.defer(function()I:Unload()end)end}}}
+	I._closePopup=I:Popup{title='Close interface?',subtitle='This cannot be undone',content='This destroys the window.',icon=ai.icons.close,options={{text='Cancel',style='neutral'},{text='Destroy',style='danger',callback=function()task.defer(function()I:Close()end)end}}}
 end function h.Popup(I,J)if I.unloaded then return end return ac(ab.Parent.popup).new(I,J)end function h.Hide(I)if I.
 				animating or I.hidden then return end if I._searching then d.close(I,{showTabs=false,jumpTo=I.selectedTab and I.
 				selectedTab.tabPage})end if I._recordingKeybind then I._recordingKeybind:_stopRecording()end if I._closePopup and not I._closePopup._closed then I._closePopup:Close()end I.animating=true I.
