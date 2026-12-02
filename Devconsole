@@ -292,6 +292,20 @@ local function flashCopied(label, defaultColor)
 	end)
 end
 
+-- Trailing comment added to copied text for a log that repeated back to back.
+local function repeatNote(data)
+	if data.count and data.count > 1 then return ' -- x' .. data.count end
+	return ''
+end
+
+local function copyAllText()
+	local full = ''
+	for _, v in pairs(logs) do
+		if v.label.Visible then full = full .. v.label.Text .. repeatNote(v) .. '\n' end
+	end
+	return full
+end
+
 -- Bottom-right 'x#' counter shown on a log line that repeated back to back.
 local function updateRepeatBadge(data)
 	if not data.badge then
@@ -327,6 +341,7 @@ local function addLog(message, messageType)
 	if previous and previous.msg == cleanMsg and previous.type == messageType then
 		previous.count += 1
 		updateRepeatBadge(previous)
+		if autoCopyEnabled and setclipboard then setclipboard(copyAllText()) end
 		return
 	end
 
@@ -372,11 +387,7 @@ local function addLog(message, messageType)
 	end
 
 	if autoCopyEnabled and setclipboard then
-		local full = ''
-		for _, v in pairs(logs) do
-			if v.label.Visible then full = full .. v.label.Text .. '\n' end
-		end
-		setclipboard(full)
+		setclipboard(copyAllText())
 	end
 
 	local lastClick = 0
@@ -385,7 +396,7 @@ local function addLog(message, messageType)
 		if inputType ~= Enum.UserInputType.MouseButton1 and inputType ~= Enum.UserInputType.Touch then return end
 		local now = tick()
 		if now - lastClick < 0.4 and setclipboard then
-			setclipboard(applyFilters(cleanMsg))
+			setclipboard(applyFilters(cleanMsg) .. repeatNote(data))
 			flashCopied(label, defaultColor)
 		end
 		lastClick = now
@@ -416,11 +427,7 @@ createBottomButton('Clear', 'trash-2', function()
 end)
 
 createBottomButton('Copy All', 'copy', function()
-	local full = ''
-	for _, v in pairs(logs) do
-		if v.label.Visible then full = full .. v.label.Text .. '\n' end
-	end
-	if setclipboard then setclipboard(full) end
+	if setclipboard then setclipboard(copyAllText()) end
 end)
 
 createBottomButton('Coords', 'map-pin', function()
