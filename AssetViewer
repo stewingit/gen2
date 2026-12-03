@@ -3,8 +3,8 @@ local ENGINE_URL = 'https://raw.githubusercontent.com/stewingit/gen2/refs/heads/
 local THEME = 'default'
 local FONT_ASSET = 'rbxassetid://12187365364'
 local SAVE_FOLDER = 'AssetViewer'
-local DOWNLOAD_FOLDER = SAVE_FOLDER .. '/Downloads'
-local LOAD_FOLDER = SAVE_FOLDER .. '/Loader'
+local DOWNLOAD_FOLDER = SAVE_FOLDER -- everything is saved straight into the AssetViewer folder
+local LOAD_FOLDER = SAVE_FOLDER
 local SPAWN_LIFETIME = 15
 
 local registry = (getgenv and getgenv()) or shared
@@ -146,7 +146,7 @@ W.__index = W
 
 local window = setmetatable({
 	name = 'Asset Viewer',
-	subheading = 'Preview, spawn and download',
+	subheading = 'Preview, download and convert',
 	icon = 'image',
 	layout = layout,
 	size = fitSize(),
@@ -223,11 +223,14 @@ function W:_fadeSurfaces(shown, info)
 end
 
 local page = {window = window, name = 'Viewer', icon = 'image', customOrder = 0, elements = {}}
-local loaderPage = {window = window, name = 'Loader', icon = 'folder-open', customOrder = 1, elements = {}}
+local loaderPage = {window = window, name = 'Files', icon = 'folder-open', customOrder = 1, elements = {}}
+-- The settings page has no tab in the strip: it opens from the gear icon in the top bar.
+window.settingsPage = {window = window, name = 'Settings', customOrder = 1000, elements = {}}
 local tabs = {page, loaderPage}
 local tabStates = Styles.NavItem.states.top
 Page.build(renderer, page, window.elements)
 Page.build(renderer, loaderPage, window.elements)
+Page.build(renderer, window.settingsPage, window.elements)
 window.selectedTab = page
 
 SearchBar.build(renderer, window)
@@ -490,7 +493,7 @@ function W:Popup(o)
 	if self.unloaded then return end
 	o = if typeof(o) == 'table' then o else {}
 	local p = {
-		window = self, title = o.title or 'Popup', subtitle = o.subtitle, content = o.content, icon = o.icon,
+		window = self, title = o.title or 'Popup', subtitle = o.subtitle, content = o.content, icon = o.icon, boxes = o.boxes,
 		options = o.options or {{text = 'Okay'}}, dismissable = o.dismissable ~= false,
 		_reveal = {}, _connections = {}, _closed = false,
 	}
@@ -619,12 +622,6 @@ local saveBtn = Button_(actionRow, {name = 'Download', icon = 'download', callba
 	window:Download()
 end})
 
-Toggle_(page, {
-	name = 'Auto-remove spawns', icon = 'timer', value = true,
-	description = 'Spawned previews are removed after ' .. SPAWN_LIFETIME .. ' seconds.',
-	callback = function(value) autoRemove = value end,
-})
-
 Heading_(page, 'Notes', 'triangle-alert')
 Text_(page, {
 	name = '',
@@ -635,13 +632,21 @@ Text_(page, {
 })
 
 local function makeAction(name, icon, order, callback)
-	local action = {window = window, name = name, icon = icon}
+	local action = {window = window, name = name, icon = icon, lit = false}
 	IconButton.build(renderer, action, {name = name, icon = icon, parent = window.actionContainer, order = order})
+	function action.setLit(lit)
+		action.lit = lit
+		if window.hidden then return end
+		Animator.play(action.iconLabel, Animator.presets.Quint_0_25, {
+			ImageTransparency = if lit then Styles.Search.action.litTransparency else Styles.Action.fade.rest,
+		})
+	end
 	IconButton.wire(renderer, action, {
 		canHover = function() return window:_interactive() end,
 		onClick = function() task.spawn(callback) end,
 		onLeave = function()
-			if window:_interactive() then IconButton.fade(action, 'rest') end
+			if not window:_interactive() then return end
+			if action.lit then action.setLit(true) else IconButton.fade(action, 'rest') end
 		end,
 	})
 	return action
@@ -660,7 +665,9 @@ local closeAction = makeAction('Close', Styles.Icons.close, 1, function()
 		},
 	})
 end)
-local minimiseAction = makeAction('Collapse', Styles.Icons.minimise, 2, function() window:ToggleHide() end)
+-- Right to left: close (1), settings (2), collapse (3)
+window.settingsAction = makeAction('Settings', Styles.Icons.settings, 2, function() window:ToggleSettings() end)
+local minimiseAction = makeAction('Collapse', Styles.Icons.minimise, 3, function() window:ToggleHide() end)
 
 local function setTag(typeName)
 	if not typeName then
@@ -1441,19 +1448,7 @@ end
 
 -- ---------------------------------------------------------------- Loader tab (saved files)
 
-loaderBrowser = newBrowser(loaderPage, 'files')
-loaderPage.browser = loaderBrowser
-
-Heading_(loaderPage, 'Notes', 'triangle-alert')
-Text_(loaderPage, {
-	name = '',
-	text = '\u{2022} Only .rbxm / .rbxmx files in the Loader folder are listed here\n'
-		.. '\u{2022} Place files in your executors workspace.AssetViewer.Loader\n'
-		.. '\u{2022} Opening a file gives it its own tab\n'
-		.. '\u{2022} Tap a folder to open it, tap an item for download and copy options\n'
-		.. '\u{2022} Loading needs getcustomasset and GetObjects; script source needs decompile\n'
-		.. '\u{2022} Saving a model or part as .rbxm uses your executor\'s saveinstance',
-})
+-- The Files tab (workspace browser + converter) is built in installConversion below.
 
 function W:ClearLoaded()
 	for _, tab in fileTabs do
@@ -1694,16 +1689,20 @@ local function downloadAsset(node, kind, prop, b)
 end
 
 local function downloadInstance(node, b)
-	if type(saveinstance) ~= 'function' then
-		toast('No saveinstance support', 'Your executor cannot save models or parts')
-		return
-	end
+	local hasSave = type(saveinstance) == 'function'
+	local choices = if hasSave then {'.rbxm', '.rbxmx', 'Folder of files'} else {'Folder of files'}
 	window:Choose({
 		title = 'Save as',
 		subtitle = node.Name,
-		content = 'Saves this item and everything inside it using your executor\'s saveinstance.',
-		choices = {'.rbxm', '.rbxmx'},
+		content = if hasSave
+			then 'Model files use your executor\'s saveinstance. Folder of files writes the scripts and values inside as separate files.'
+			else 'Your executor has no saveinstance, but Folder of files can write the scripts and values inside as separate files.',
+		choices = choices,
 		callback = function(ext)
+			if ext == 'Folder of files' then
+				window:ExportNode(node, b)
+				return
+			end
 			browserBusy(b, true, 'Saving...')
 			task.spawn(function()
 				ensureFolder()
@@ -1827,6 +1826,1250 @@ function W:NodeMenu(node, b)
 	end)
 end
 
+do
+	-- Runs in its own function so its locals do not count against the main chunk's 200-local limit
+	local function installConversion()
+		-- ============================================================================
+		-- Files tab: browse the whole workspace, save folders / files as .rbxm,
+		-- and save loaded folders back out as real files.
+		-- File types are chosen in a popup each time (the last choices are remembered).
+		-- Settings page (gear icon in the top bar)
+		-- ============================================================================
+
+		local SETTINGS_FILE = SAVE_FOLDER .. '/Settings.json'
+		local MAX_BINARY = 8 * 1024 * 1024
+
+		local DEFAULT_SETTINGS = {
+			autoRemoveSpawns = true,
+			spawnLifetime = 15,
+			rowsPerPage = 10,
+			includeHidden = false,
+		}
+
+		local CHOICES = {
+			spawnLifetime = {5, 15, 30, 60},
+			rowsPerPage = {5, 10, 15, 20},
+		}
+
+		local Settings = table.clone(DEFAULT_SETTINGS)
+		Settings.convertMap = {} -- file type -> what it becomes (remembered from the convert popup)
+		Settings.exportMap = {} -- instance class -> file type (remembered from the save-as-files popup)
+
+		local function saveSettings()
+			if type(writefile) ~= 'function' then return end
+			ensureFolder()
+			pcall(function() writefile(SETTINGS_FILE, HttpService:JSONEncode(Settings)) end)
+		end
+
+		do
+			local ok, raw = pcall(function()
+				if type(isfile) == 'function' and type(readfile) == 'function' and isfile(SETTINGS_FILE) then
+					return readfile(SETTINGS_FILE)
+				end
+				return nil
+			end)
+			if ok and type(raw) == 'string' then
+				local decodedOk, data = pcall(function() return HttpService:JSONDecode(raw) end)
+				if decodedOk and type(data) == 'table' then
+					for key, default in DEFAULT_SETTINGS do
+						local value = data[key]
+						if type(value) == type(default) then
+							local allowed = CHOICES[key]
+							if not allowed or table.find(allowed, value) then Settings[key] = value end
+						end
+					end
+					for _, mapName in {'convertMap', 'exportMap'} do
+						if type(data[mapName]) == 'table' then
+							for key, value in data[mapName] do
+								if type(key) == 'string' and type(value) == 'string' then Settings[mapName][key] = value end
+							end
+						end
+					end
+				end
+			end
+		end
+
+		-- Viewer settings that live in the main script
+		autoRemove = Settings.autoRemoveSpawns
+		SPAWN_LIFETIME = Settings.spawnLifetime
+
+		-- LOGIC-START
+		-- ---------------------------------------------------------------- file kinds
+
+		local function extSet(list)
+			local set = {}
+			for _, ext in list do set[ext] = true end
+			return set
+		end
+
+		local LUA_EXTS = extSet({'lua', 'luau'})
+		local JSON_EXTS = extSet({'json'})
+		local TEXT_EXTS = extSet({
+			'txt', 'md', 'markdown', 'cfg', 'conf', 'ini', 'log', 'csv', 'tsv', 'xml', 'html', 'htm',
+			'css', 'js', 'ts', 'yaml', 'yml', 'toml', 'env', 'properties',
+		})
+		local MODEL_EXTS = extSet({'rbxm', 'rbxmx', 'rbxl', 'rbxlx'})
+		local BINARY_EXTS = extSet({
+			'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'ico', 'mp3', 'ogg', 'wav', 'mp4', 'webm', 'mov',
+			'mesh', 'ttf', 'otf', 'woff', 'woff2', 'zip', 'rar', '7z', 'gz', 'bin', 'dat', 'db', 'exe', 'dll', 'pdf',
+		})
+
+		local KIND_LABELS = {
+			lua = 'Lua script', text = 'Text file', json = 'JSON file', binary = 'Binary file',
+			model = 'Roblox model', unknown = 'Other file', noext = 'File without an extension',
+		}
+		local FILE_ICONS = {
+			lua = 'file-code', text = 'file', json = 'braces', binary = 'file-box', model = 'box', unknown = 'file', noext = 'file',
+		}
+		local NO_EXT = '(no extension)'
+
+		local function splitName(filename)
+			local stem, ext = filename:match('^(.+)%.([^%.]+)$')
+			if not stem then return filename, '' end
+			return stem, ext:lower()
+		end
+
+		local function kindForExt(ext)
+			if LUA_EXTS[ext] then return 'lua' end
+			if JSON_EXTS[ext] then return 'json' end
+			if TEXT_EXTS[ext] then return 'text' end
+			if MODEL_EXTS[ext] then return 'model' end
+			if BINARY_EXTS[ext] then return 'binary' end
+			return 'unknown'
+		end
+
+		-- Returns the "file type" key (e.g. ".lua", ".server.lua", "(no extension)"), the instance name, and the category.
+		local function fileTypeOf(filename)
+			local stem, ext = splitName(filename)
+			if ext == '' then return NO_EXT, filename, 'noext' end
+			if ext == 'server' or ext == 'client' then return '.' .. ext, stem, 'text' end
+			local low = stem:lower()
+			local tail = low:sub(-7)
+			if tail == '.server' or tail == '.client' then
+				return '.' .. low:sub(-6) .. '.' .. ext, stem:sub(1, -8), kindForExt(ext)
+			end
+			return '.' .. ext, stem, kindForExt(ext)
+		end
+
+		local function choicesFor(category)
+			if category == 'binary' then return {'StringValue', 'Skip'} end
+			if category == 'json' then return {'StringValue', 'ModuleScript', 'Lua table'} end
+			return {'ModuleScript', 'Script', 'LocalScript', 'StringValue'}
+		end
+
+		local function defaultConvert(key, category)
+			local head = key:sub(1, 7)
+			if head == '.server' then return 'Script' end
+			if head == '.client' then return 'LocalScript' end
+			if category == 'lua' then return 'ModuleScript' end
+			if category == 'binary' then return 'Skip' end
+			if key == '.txt' or category == 'noext' then return 'ModuleScript' end
+			return 'StringValue' -- json, markdown, csv ... are data rather than code
+		end
+
+		local function currentChoice(key, category)
+			local saved = Settings.convertMap[key]
+			if saved and table.find(choicesFor(category), saved) then return saved end
+			return defaultConvert(key, category)
+		end
+
+		-- ---------------------------------------------------------------- text / data helpers
+
+		local function looksBinary(data)
+			return string.find(data:sub(1, 8192), '\0', 1, true) ~= nil
+		end
+
+		local function cleanText(data)
+			if data:sub(1, 3) == '\239\187\191' then data = data:sub(4) end
+			if not utf8.len(data) then
+				data = data:gsub('[\128-\255]', function(c) return utf8.char(c:byte()) end)
+			end
+			return (data:gsub('\r\n', '\n'))
+		end
+
+		local B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+		local B64T = {}
+		for index = 0, 63 do B64T[index] = B64:sub(index + 1, index + 1) end
+
+		local function toBase64(data)
+			local out, count, length = {}, 0, #data
+			for i = 1, length - 2, 3 do
+				local a, b, c = string.byte(data, i, i + 2)
+				local v = a * 65536 + b * 256 + c
+				count += 1
+				out[count] = B64T[bit32.rshift(v, 18)] .. B64T[bit32.band(bit32.rshift(v, 12), 63)]
+					.. B64T[bit32.band(bit32.rshift(v, 6), 63)] .. B64T[bit32.band(v, 63)]
+				if count % 60000 == 0 then task.wait() end
+			end
+			local rest = length % 3
+			if rest == 1 then
+				local a = string.byte(data, length)
+				out[count + 1] = B64T[bit32.rshift(a, 2)] .. B64T[bit32.band(a, 3) * 16] .. '=='
+			elseif rest == 2 then
+				local a, b = string.byte(data, length - 1, length)
+				local v = a * 256 + b
+				out[count + 1] = B64T[bit32.rshift(v, 10)] .. B64T[bit32.band(bit32.rshift(v, 4), 63)]
+					.. B64T[bit32.band(v, 15) * 4] .. '='
+			end
+			return table.concat(out)
+		end
+
+		local LUA_KEYWORDS = extSet({
+			'and', 'break', 'do', 'else', 'elseif', 'end', 'false', 'for', 'function', 'if', 'in',
+			'local', 'nil', 'not', 'or', 'repeat', 'return', 'then', 'true', 'until', 'while',
+		})
+
+		local function quote(text)
+			local body = text:gsub('[%c"\\]', function(c)
+				if c == '"' then return '\\"' end
+				if c == '\\' then return '\\\\' end
+				if c == '\n' then return '\\n' end
+				if c == '\r' then return '\\r' end
+				if c == '\t' then return '\\t' end
+				return string.format('\\%03d', c:byte())
+			end)
+			return '"' .. body .. '"'
+		end
+
+		local function isArray(value)
+			local count = 0
+			for _ in value do count += 1 end
+			if count == 0 then return true end
+			for index = 1, count do
+				if value[index] == nil then return false end
+			end
+			return true
+		end
+
+		local function luaLiteral(value, depth)
+			depth = depth or 0
+			local kind = type(value)
+			if kind == 'string' then return quote(value) end
+			if kind == 'number' then return string.format('%.14g', value) end
+			if kind == 'boolean' then return tostring(value) end
+			if kind ~= 'table' or depth > 60 then return 'nil' end
+
+			local pad, inner, lines = string.rep('\t', depth), string.rep('\t', depth + 1), {}
+			if isArray(value) then
+				if #value == 0 then return '{}' end
+				for _, item in ipairs(value) do
+					table.insert(lines, inner .. luaLiteral(item, depth + 1) .. ',')
+				end
+			else
+				local keys = {}
+				for key in value do table.insert(keys, key) end
+				table.sort(keys, function(x, y) return tostring(x) < tostring(y) end)
+				for _, key in keys do
+					local keyText
+					if type(key) == 'string' and key:match('^[%a_][%w_]*$') and not LUA_KEYWORDS[key] then
+						keyText = key
+					elseif type(key) == 'number' then
+						keyText = '[' .. tostring(key) .. ']'
+					else
+						keyText = '[' .. quote(tostring(key)) .. ']'
+					end
+					table.insert(lines, inner .. keyText .. ' = ' .. luaLiteral(value[key], depth + 1) .. ',')
+				end
+			end
+			return '{\n' .. table.concat(lines, '\n') .. '\n' .. pad .. '}'
+		end
+
+		-- ---------------------------------------------------------------- instance tree
+
+		local function newInst(class, name, props)
+			return {cls = class, name = name, props = props or {}, children = {}, parent = nil, ref = -1}
+		end
+
+		local function addChild(parent, child)
+			child.parent = parent
+			table.insert(parent.children, child)
+		end
+
+		local function normalPath(path)
+			return (tostring(path):gsub('\\', '/'):gsub('^%./', ''):gsub('/+$', ''))
+		end
+
+		local function listWorkspaceDir(path)
+			local list
+			for _, target in (if path == '' then {'', '.'} else {path}) do
+				local ok, result = pcall(listfiles, target)
+				if ok and type(result) == 'table' then
+					list = result
+					break
+				end
+			end
+			local entries = {}
+			for _, listed in list or {} do
+				local name = normalPath(listed):match('([^/]+)$')
+				if name and (Settings.includeHidden or name:sub(1, 1) ~= '.') then
+					-- executors return bare, prefixed or absolute paths here, so always rebuild it as parent/name
+					local full = if path == '' then name else path .. '/' .. name
+					local okDir, isDir = pcall(isfolder, full)
+					table.insert(entries, {path = full, name = name, isDir = okDir and isDir == true})
+				end
+			end
+			table.sort(entries, function(x, y)
+				if x.isDir ~= y.isDir then return x.isDir end
+				return x.name:lower() < y.name:lower()
+			end)
+			return entries, list ~= nil
+		end
+
+		-- Reads one file and returns an instance, or nil plus the reason it was skipped.
+		-- `mapping` (file type -> choice) overrides the remembered choices.
+		local function convertFile(path, filename, mapping)
+			local key, stem, category = fileTypeOf(filename)
+			if category == 'model' then return nil, 'model files' end
+			local choice = (mapping and mapping[key]) or currentChoice(key, category)
+			if choice == 'Skip' then return nil, 'skipped types' end
+
+			local ok, data = pcall(readfile, path)
+			if not ok or type(data) ~= 'string' then return nil, 'unreadable files' end
+
+			if category == 'binary' or looksBinary(data) then
+				if choice ~= 'StringValue' then return nil, 'binary files' end
+				if #data > MAX_BINARY then return nil, 'files over 8 MB' end
+				return newInst('StringValue', filename, {Value = toBase64(data)})
+			end
+
+			local text = cleanText(data)
+			local class = choice
+			if choice == 'Lua table' then
+				local decodedOk, decoded = pcall(function() return HttpService:JSONDecode(text) end)
+				if decodedOk then text = 'return ' .. luaLiteral(decoded) .. '\n' end
+				class = 'ModuleScript'
+			end
+			local prop = if class == 'StringValue' then 'Value' else 'Source'
+			return newInst(class, stem, {[prop] = text})
+		end
+
+		-- Walks a folder once (names only, nothing is read). Returns the file types found, a summary, and the
+		-- recorded tree, so the conversion uses exactly what the user was shown and every depth gets the same mapping.
+		local function scanTypes(rootPath, onProgress)
+			local groups, order = {}, {}
+			local info = {files = 0, folders = 0, models = 0}
+			local tree = {name = rootPath, path = rootPath, isDir = true, children = {}}
+			local scanned = 0
+
+			local function walk(path, node, depth)
+				if depth > 40 then return end
+				for _, entry in (listWorkspaceDir(path)) do
+					scanned += 1
+					if scanned % 12 == 0 then
+						if onProgress then onProgress(scanned) end
+						task.wait()
+					end
+					if entry.isDir then
+						local child = {name = entry.name, path = entry.path, isDir = true, children = {}}
+						table.insert(node.children, child)
+						info.folders += 1
+						walk(entry.path, child, depth + 1)
+					else
+						local key, _, category = fileTypeOf(entry.name)
+						if category == 'model' then
+							info.models += 1
+						else
+							info.files += 1
+							table.insert(node.children, {name = entry.name, path = entry.path, isDir = false})
+							local group = groups[key]
+							if not group then
+								group = {key = key, category = category, count = 0, examples = {}}
+								groups[key] = group
+								table.insert(order, group)
+							end
+							group.count += 1
+							if #group.examples < 3 then table.insert(group.examples, entry.name) end
+						end
+					end
+				end
+			end
+
+			walk(rootPath, tree, 0)
+			table.sort(order, function(x, y)
+				if x.count ~= y.count then return x.count > y.count end
+				return x.key < y.key
+			end)
+			return order, info, tree
+		end
+
+		-- Builds instances from a recorded scan tree, applying `mapping` (file type -> choice) at every depth.
+		local function buildTree(tree, rootName, mapping, onProgress)
+			local root = newInst('Folder', rootName)
+			local stats = {files = 0, folders = 0, skipped = {}, skippedCount = 0}
+			local processed = 0
+
+			local function skip(reason)
+				stats.skipped[reason] = (stats.skipped[reason] or 0) + 1
+				stats.skippedCount += 1
+			end
+
+			local function walk(node, inst)
+				for _, child in node.children do
+					processed += 1
+					if processed % 12 == 0 then
+						if onProgress then onProgress(processed) end
+						task.wait()
+					end
+					if child.isDir then
+						local folder = newInst('Folder', child.name)
+						addChild(inst, folder)
+						stats.folders += 1
+						walk(child, folder)
+					else
+						local item, reason = convertFile(child.path, child.name, mapping)
+						if item then
+							addChild(inst, item)
+							stats.files += 1
+						else
+							skip(reason or 'other files')
+						end
+					end
+				end
+			end
+
+			walk(tree, root)
+			return root, stats
+		end
+
+		-- ---------------------------------------------------------------- .rbxm writer (chunks stored uncompressed)
+
+		local function zigzag(n)
+			n = n % 4294967296
+			return bit32.bxor(bit32.lshift(n, 1), bit32.arshift(n, 31))
+		end
+
+		local function interleave(values)
+			local p1, p2, p3, p4 = {}, {}, {}, {}
+			for index, v in ipairs(values) do
+				p1[index] = string.char(bit32.rshift(v, 24))
+				p2[index] = string.char(bit32.band(bit32.rshift(v, 16), 255))
+				p3[index] = string.char(bit32.band(bit32.rshift(v, 8), 255))
+				p4[index] = string.char(bit32.band(v, 255))
+			end
+			return table.concat(p1) .. table.concat(p2) .. table.concat(p3) .. table.concat(p4)
+		end
+
+		local function refArray(refs)
+			local out, previous = {}, 0
+			for index, ref in ipairs(refs) do
+				out[index] = zigzag(ref - previous)
+				previous = ref
+			end
+			return interleave(out)
+		end
+
+		local function packString(text)
+			return string.pack('<I4', #text) .. text
+		end
+
+		local function packChunk(name, data)
+			name = name .. string.rep('\0', 4 - #name)
+			return name .. string.pack('<I4I4I4', 0, #data, 0) .. data
+		end
+
+		local function buildRbxm(root)
+			local order = {}
+			local function visit(node)
+				node.ref = #order
+				table.insert(order, node)
+				for _, child in ipairs(node.children) do visit(child) end
+			end
+			visit(root)
+
+			local classIds, classes = {}, {}
+			for _, node in ipairs(order) do
+				if classIds[node.cls] == nil then
+					classIds[node.cls] = #classes
+					table.insert(classes, {name = node.cls, members = {}})
+				end
+				table.insert(classes[classIds[node.cls] + 1].members, node)
+			end
+
+			local chunks = {}
+			for classId, class in ipairs(classes) do
+				local refs = {}
+				for index, member in ipairs(class.members) do refs[index] = member.ref end
+				table.insert(chunks, packChunk('INST',
+					string.pack('<i4', classId - 1) .. packString(class.name) .. '\0'
+						.. string.pack('<i4', #class.members) .. refArray(refs)))
+			end
+
+			for classId, class in ipairs(classes) do
+				local names = {}
+				for index, member in ipairs(class.members) do names[index] = packString(member.name) end
+				table.insert(chunks, packChunk('PROP',
+					string.pack('<i4', classId - 1) .. packString('Name') .. '\1' .. table.concat(names)))
+
+				for propName in class.members[1].props do
+					local values = {}
+					for index, member in ipairs(class.members) do values[index] = packString(member.props[propName] or '') end
+					table.insert(chunks, packChunk('PROP',
+						string.pack('<i4', classId - 1) .. packString(propName) .. '\1' .. table.concat(values)))
+				end
+			end
+
+			local refs, parents = {}, {}
+			for index, node in ipairs(order) do
+				refs[index] = node.ref
+				parents[index] = if node.parent then node.parent.ref else -1
+			end
+			table.insert(chunks, packChunk('PRNT', '\0' .. string.pack('<i4', #order) .. refArray(refs) .. refArray(parents)))
+			table.insert(chunks, packChunk('END', '</roblox>'))
+
+			local header = '<roblox!\137\255\r\n\26\n' .. string.pack('<I2', 0)
+				.. string.pack('<i4i4', #classes, #order) .. string.rep('\0', 8)
+			return header .. table.concat(chunks), #order
+		end
+
+		-- ---------------------------------------------------------------- save a loaded folder as real files
+		-- EXPORT-CORE-START
+		local EXPORT_CHOICES = {
+			ModuleScript = {'.lua', '.luau', '.txt', 'No extension'},
+			Script = {'.server.lua', '.lua', '.txt', 'No extension'},
+			LocalScript = {'.client.lua', '.lua', '.txt', 'No extension'},
+			StringValue = {'.txt', 'No extension', '.lua'},
+			NumberValue = {'.txt', 'No extension'},
+			IntValue = {'.txt', 'No extension'},
+			BoolValue = {'.txt', 'No extension'},
+		}
+		local EXPORT_DEFAULT = {
+			ModuleScript = '.lua', Script = '.server.lua', LocalScript = '.client.lua',
+			StringValue = '.txt', NumberValue = '.txt', IntValue = '.txt', BoolValue = '.txt',
+		}
+		local EXPORT_ORDER = {'ModuleScript', 'Script', 'LocalScript', 'StringValue', 'NumberValue', 'IntValue', 'BoolValue'}
+		local SCRIPT_CLASSES = {ModuleScript = true, Script = true, LocalScript = true}
+
+		local function currentExport(class)
+			local saved = Settings.exportMap[class]
+			if saved and table.find(EXPORT_CHOICES[class], saved) then return saved end
+			return EXPORT_DEFAULT[class]
+		end
+
+		local function fileSafe(name)
+			local cleaned = tostring(name):gsub('[<>:"/\\|%?%*%c]', '_')
+			cleaned = cleaned:gsub('^%s+', ''):gsub('[%s%.]+$', '')
+			if cleaned == '' then cleaned = 'unnamed' end
+			return cleaned:sub(1, 80)
+		end
+
+		local function uniqueStem(used, base)
+			local stem, count = base, 1
+			while used[stem:lower()] do
+				count += 1
+				stem = string.format('%s (%d)', base, count)
+			end
+			used[stem:lower()] = true
+			return stem
+		end
+
+		-- What is inside `node`: counts per saveable class, per unsupported class, and the number of Folders.
+		local function scanExport(node)
+			local counts, unsupported, folders = {}, {}, 0
+			local function walk(parent, depth)
+				if depth > 60 then return end
+				for _, child in nodeChildren(parent) do
+					local class = child.ClassName
+					if EXPORT_DEFAULT[class] then
+						counts[class] = (counts[class] or 0) + 1
+					elseif class == 'Folder' then
+						folders += 1
+					else
+						unsupported[class] = (unsupported[class] or 0) + 1
+					end
+					walk(child, depth + 1)
+				end
+			end
+			walk(node, 0)
+			return counts, unsupported, folders
+		end
+
+		-- Writes the saveable items inside `node` into rootDir. `map` (class -> file type) overrides the remembered choices.
+		local function exportNodeFiles(node, rootDir, map, onProgress)
+			local stats = {written = 0, folders = 0, skipped = {}, skippedCount = 0, unreadable = 0}
+			local madeDirs = {}
+
+			local function ensureDir(path)
+				local built = ''
+				for part in path:gmatch('[^/]+') do
+					built = if built == '' then part else built .. '/' .. part
+					if not madeDirs[built] then
+						if not isfolder(built) then makefolder(built) end
+						madeDirs[built] = true
+					end
+				end
+			end
+
+			local function write(dir, filename, data)
+				ensureDir(dir)
+				writefile(dir .. '/' .. filename, data)
+				stats.written += 1
+				if stats.written % 8 == 0 then
+					if onProgress then onProgress(stats.written) end
+					task.wait()
+				end
+			end
+
+			local function skip(label)
+				stats.skipped[label] = (stats.skipped[label] or 0) + 1
+				stats.skippedCount += 1
+			end
+
+			local function walk(parent, dir, depth)
+				if depth > 60 then return end
+				local used = {}
+				for _, child in nodeChildren(parent) do
+					local class = child.ClassName
+					local kids = nodeChildren(child)
+					if EXPORT_DEFAULT[class] then
+						local stem = uniqueStem(used, fileSafe(child.Name))
+						local choice = (map and map[class]) or currentExport(class)
+						local ext = if choice == 'No extension' then '' else choice
+						local text
+						if SCRIPT_CLASSES[class] then
+							text = getSource(child)
+						else
+							local ok, value = pcall(function() return tostring(child.Value) end)
+							if ok then text = value end
+						end
+						if text then
+							write(dir, stem .. ext, text)
+						else
+							stats.unreadable += 1
+							skip(class .. ' (no source)')
+						end
+						if #kids > 0 then
+							-- a file and a folder cannot share a name, so children of an extensionless file get a suffix
+							walk(child, dir .. '/' .. stem .. (if ext == '' then ' (children)' else ''), depth + 1)
+						end
+					elseif class == 'Folder' then
+						local stem = uniqueStem(used, fileSafe(child.Name))
+						ensureDir(dir .. '/' .. stem)
+						stats.folders += 1
+						walk(child, dir .. '/' .. stem, depth + 1)
+					else
+						skip(class) -- the item itself cannot be saved, only what is inside it
+						if #kids > 0 then walk(child, dir .. '/' .. uniqueStem(used, fileSafe(child.Name)), depth + 1) end
+					end
+				end
+			end
+
+			walk(node, rootDir, 0)
+			return stats
+		end
+		-- EXPORT-CORE-END
+		-- LOGIC-END
+
+		-- ---------------------------------------------------------------- review popup (shared by convert and save-as-files)
+
+		local changeWizard
+
+		local function orderedChoices(choices, current)
+			local out = {}
+			if table.find(choices, current) then table.insert(out, current) end
+			for _, choice in choices do
+				if choice ~= current then table.insert(out, choice) end
+			end
+			return out
+		end
+
+		-- cfg: title, subtitle, icon, confirmText, rows, notes, get(row), set(row, value), choicesFor(row),
+		--      describe(row, value), onConfirm()
+		local function showReview(cfg)
+			local boxes = {}
+			for _, row in cfg.rows do
+				table.insert(boxes, {title = row.title, description = cfg.describe(row, cfg.get(row)), icon = row.icon})
+			end
+			for _, note in cfg.notes or {} do table.insert(boxes, note) end
+			window:Popup({
+				title = cfg.title, subtitle = cfg.subtitle, icon = cfg.icon, boxes = boxes,
+				options = {
+					{text = cfg.confirmText, style = 'primary', callback = cfg.onConfirm},
+					{text = 'Change', callback = function()
+						task.wait(0.15)
+						changeWizard(cfg, 1)
+					end},
+					{text = 'Cancel'},
+				},
+			})
+		end
+
+		-- One popup per type: the current choice comes first. Closing a popup cancels the whole thing.
+		changeWizard = function(cfg, index)
+			local row = cfg.rows[index]
+			if not row then
+				showReview(cfg)
+				return
+			end
+			local options = {}
+			for position, choice in orderedChoices(cfg.choicesFor(row), cfg.get(row)) do
+				table.insert(options, {
+					text = choice,
+					style = if position == 1 then 'primary' else 'neutral',
+					callback = function()
+						cfg.set(row, choice)
+						task.wait(0.15)
+						changeWizard(cfg, index + 1)
+					end,
+				})
+			end
+			window:Popup({
+				title = row.title,
+				subtitle = string.format('%d of %d  \u{2022}  currently %s', index, #cfg.rows, cfg.get(row)),
+				content = row.prompt,
+				icon = row.icon,
+				options = options,
+			})
+		end
+
+		-- ---------------------------------------------------------------- Files tab (workspace browser + converter)
+
+		local filesPage, settingsPage = loaderPage, window.settingsPage
+		local MAX_ROWS = 20
+
+		local conv = {stack = {''}, entries = {}, pageIndex = 1, busy = false, rows = {}}
+
+		conv.activity = Progress_(filesPage, {name = 'Working...', showValue = false})
+		conv.activity.main.Visible = false
+		loaderBrowser = conv -- W:Load shows its loading progress here
+
+		conv.info = Text_(filesPage, {name = 'Files', icon = 'folder-open', text = 'Loading...'})
+
+		local convRefresh, convUp, convRow, convPager, convertCurrent
+
+		local function convBusy(on, text)
+			if on then
+				conv.activity:SetTitle(text or 'Working...')
+				conv.activity.main.Visible = true
+				conv.activity:SetIndeterminate(true)
+			else
+				conv.activity:SetIndeterminate(false)
+				conv.activity.main.Visible = false
+			end
+		end
+
+		-- One row: at the top level only Refresh shows; inside a folder it becomes  Up | Save .rbxm | Refresh
+		conv.navRow = Group_(filesPage)
+		conv.upBtn = Button_(conv.navRow, {name = 'Up', icon = 'arrow-up', callback = function() convUp() end})
+		conv.convertBtn = Button_(conv.navRow, {name = 'Save .rbxm', icon = 'save', callback = function() convertCurrent() end})
+		conv.refreshBtn = Button_(conv.navRow, {name = 'Refresh', icon = 'refresh-cw', callback = function() convRefresh(false) end})
+		conv.upBtn.main.Visible = false
+		conv.convertBtn.main.Visible = false
+
+		for index = 1, MAX_ROWS do
+			local row = Button_(filesPage, {name = ' ', icon = 'file', callback = function() convRow(index) end})
+			row.main.Visible = false
+			row.main.ClipsDescendants = true
+			conv.rows[index] = row
+		end
+
+		conv.pagerRow = Group_(filesPage)
+		Button_(conv.pagerRow, {name = 'Previous', icon = 'chevron-left', callback = function() convPager(-1) end})
+		Button_(conv.pagerRow, {name = 'Next', icon = 'chevron-right', callback = function() convPager(1) end})
+		conv.pagerRow.main.Visible = false
+
+		Heading_(filesPage, 'Notes', 'triangle-alert')
+		Text_(filesPage, {
+			name = '',
+			text = '\u{2022} Tap a folder to open it, then Save .rbxm turns that folder into one .rbxm file\n'
+				.. '\u{2022} Save .rbxm asks what each file type in the folder should become\n'
+				.. '\u{2022} Tap an .rbxm / .rbxmx file to open it in its own tab\n'
+				.. '\u{2022} Tap any other file to preview it or convert just that file\n'
+				.. '\u{2022} In an opened model, Download on a folder can save it back out as real files\n'
+				.. '\u{2022} Your last choices are remembered. Everything is saved in the AssetViewer folder\n'
+				.. '\u{2022} Needs listfiles, readfile and writefile. Opening models needs getcustomasset and GetObjects',
+		})
+
+		local function currentConvPath()
+			return conv.stack[#conv.stack]
+		end
+
+		local function workspaceLabel(path)
+			return if path == '' then 'workspace' else 'workspace/' .. path
+		end
+
+		local function entryLabel(entry)
+			local name = clip(entry.name, 24)
+			if entry.isDir then return name .. '  \u{2022}  Folder', 'folder' end
+			local key, _, category = fileTypeOf(entry.name)
+			local _, ext = splitName(entry.name)
+			if ext == 'rbxm' or ext == 'rbxmx' then return name .. '  \u{2022}  Model', 'box' end
+			if category == 'model' then return name .. '  \u{2022}  Skipped', 'box' end
+			local choice = currentChoice(key, category)
+			return name .. '  \u{2022}  ' .. (if choice == 'Skip' then 'Skipped' else choice), FILE_ICONS[category] or 'file'
+		end
+
+		convRefresh = function(scrollTop)
+			local path = currentConvPath()
+			local supported = type(listfiles) == 'function' and type(isfolder) == 'function'
+			local entries, listed = {}, false
+			if supported then entries, listed = listWorkspaceDir(path) end
+			conv.entries = entries
+
+			local perPage = math.clamp(Settings.rowsPerPage, 1, MAX_ROWS)
+			local pages = math.max(1, math.ceil(#entries / perPage))
+			conv.pageIndex = math.clamp(conv.pageIndex, 1, pages)
+
+			for index = 1, MAX_ROWS do
+				local row = conv.rows[index]
+				local entry = if index <= perPage then entries[(conv.pageIndex - 1) * perPage + index] else nil
+				if entry then
+					local label, icon = entryLabel(entry)
+					row:SetText(label)
+					row:SetIcon(icon)
+					row.main.Visible = true
+				else
+					row.main.Visible = false
+				end
+			end
+
+			local inFolder = #conv.stack > 1
+			conv.upBtn.main.Visible = inFolder
+			conv.convertBtn.main.Visible = inFolder
+			conv.pagerRow.main.Visible = pages > 1
+
+			conv.info:SetTitle('Files')
+			if not supported then
+				conv.info:Set('Your executor has no listfiles / isfolder, so the workspace cannot be browsed.')
+			else
+				local pageLine = if pages > 1 then string.format('\n<b>Page</b>  %d / %d', conv.pageIndex, pages) else ''
+				local note = if #entries == 0 then (if listed then '\nThis folder is empty.' else '\nCould not list this folder.') else ''
+				conv.info:Set(string.format('<b>Folder</b>  %s\n<b>Items</b>  %d%s%s',
+					esc(workspaceLabel(path)), #entries, pageLine, note))
+			end
+			if scrollTop and filesPage.tabPage then filesPage.tabPage.CanvasPosition = Vector2.zero end
+		end
+
+		convUp = function()
+			if #conv.stack <= 1 then return end
+			table.remove(conv.stack)
+			conv.pageIndex = 1
+			convRefresh(true)
+		end
+
+		convPager = function(delta)
+			local perPage = math.clamp(Settings.rowsPerPage, 1, MAX_ROWS)
+			local pages = math.max(1, math.ceil(#conv.entries / perPage))
+			local target = math.clamp(conv.pageIndex + delta, 1, pages)
+			if target == conv.pageIndex then return end
+			conv.pageIndex = target
+			convRefresh(true)
+		end
+
+		local function outputPathFor(name)
+			return SAVE_FOLDER .. '/' .. (safeName(name):gsub('%s+', '_')) .. '.rbxm'
+		end
+
+		local function skippedSummary(stats)
+			local parts = {}
+			for reason, count in stats.skipped do table.insert(parts, count .. ' ' .. reason) end
+			table.sort(parts)
+			return table.concat(parts, ', ')
+		end
+
+		-- ---------------------------------------------------------------- convert: files -> .rbxm
+
+		local function convertDescribe(row, choice)
+			if choice == 'Skip' then return 'Will be skipped' end
+			if choice == 'Lua table' then return 'Becomes a ModuleScript that returns the JSON as a Lua table' end
+			if row.category == 'binary' then return 'Becomes a StringValue holding base64 text' end
+			return 'Becomes a ' .. choice
+		end
+
+		local function runConversion(path, isFile, displayName, mapping, tree)
+			if conv.busy then
+				toast('Already converting', 'Wait for the current job to finish')
+				return
+			end
+			if not (listfiles and isfolder and readfile and writefile) then
+				toast('Missing file functions', 'Needs listfiles, isfolder, readfile and writefile')
+				return
+			end
+
+			conv.busy = true
+			convBusy(true, 'Reading files...')
+			task.spawn(function()
+				local ok, result = pcall(function()
+					local root, stats
+					if isFile then
+						local inst, reason = convertFile(path, path:match('([^/]+)$') or path, mapping)
+						if not inst then error('This file was skipped (' .. tostring(reason) .. ')', 0) end
+						root, stats = inst, {files = 1, folders = 0, skipped = {}, skippedCount = 0}
+					else
+						root, stats = buildTree(tree, displayName, mapping, function(count)
+							conv.activity:SetTitle('Reading... ' .. count .. ' items')
+						end)
+						if #root.children == 0 then
+							error('Nothing in this folder could be converted', 0)
+						end
+					end
+
+					conv.activity:SetTitle('Building .rbxm...')
+					task.wait()
+					local data, total = buildRbxm(root)
+
+					ensureFolder()
+					local outPath = outputPathFor(displayName)
+					writefile(outPath, data)
+					local written = type(isfile) ~= 'function' or isfile(outPath)
+					if not written then error('The file could not be written', 0) end
+					return {path = outPath, total = total, stats = stats, bytes = #data}
+				end)
+
+				conv.busy = false
+				convBusy(false)
+				if window.unloaded then return end
+
+				if not ok then
+					toast('Conversion failed', clip(tostring(result), 70))
+					return
+				end
+
+				convRefresh(false)
+				local stats = result.stats
+				local lines = {
+					'Saved to: ' .. result.path,
+					string.format('Size: %d KB', math.max(1, math.floor(result.bytes / 1024))),
+					string.format('Instances: %d (%d files, %d folders)', result.total, stats.files, stats.folders),
+				}
+				if stats.skippedCount > 0 then table.insert(lines, 'Skipped: ' .. skippedSummary(stats)) end
+				window:Popup({
+					title = 'Converted to .rbxm',
+					subtitle = displayName,
+					content = table.concat(lines, '\n'),
+					icon = 'check',
+					options = {
+						{text = 'Done'},
+						{text = 'Open in tab', style = 'primary', callback = function() window:Load(result.path) end},
+					},
+				})
+			end)
+		end
+
+		-- groups: {key, category, count, examples}; run(mapping) is called when the user confirms.
+		local function reviewConvert(groups, info, title, subtitle, run)
+			local work, rows = {}, {}
+			for _, group in groups do
+				work[group.key] = currentChoice(group.key, group.category)
+				table.insert(rows, {
+					key = group.key, category = group.category, icon = FILE_ICONS[group.category] or 'file',
+					title = string.format('%s  \u{2022}  %d %s', group.key, group.count, if group.count == 1 then 'file' else 'files'),
+					prompt = string.format('Examples: %s\n\nChoose what these files become.%s',
+						clip(table.concat(group.examples, ', '), 120),
+						if group.category == 'binary' then '\nBinary files are stored as base64 text and can be large.' else ''),
+					choices = choicesFor(group.category),
+				})
+			end
+			local notes = {}
+			if info and info.models > 0 then
+				table.insert(notes, {
+					title = 'Model files',
+					description = string.format('%d .rbxm / .rbxl files are left out', info.models),
+					icon = 'box',
+				})
+			end
+			showReview({
+				title = title, subtitle = subtitle, icon = 'package', confirmText = 'Convert', rows = rows, notes = notes,
+				get = function(row) return work[row.key] end,
+				set = function(row, value) work[row.key] = value end,
+				choicesFor = function(row) return row.choices end,
+				describe = convertDescribe,
+				onConfirm = function()
+					for key, value in work do Settings.convertMap[key] = value end
+					saveSettings()
+					run(work)
+				end,
+			})
+		end
+
+		convertCurrent = function()
+			if conv.busy then
+				toast('Already working', 'Wait for the current job to finish')
+				return
+			end
+			if not (listfiles and isfolder and readfile and writefile) then
+				toast('Missing file functions', 'Needs listfiles, isfolder, readfile and writefile')
+				return
+			end
+			local path = currentConvPath()
+			local name = if path == '' then 'Workspace' else (path:match('([^/]+)$') or path)
+
+			conv.busy = true
+			convBusy(true, 'Scanning files...')
+			task.spawn(function()
+				local ok, groups, info, tree = pcall(scanTypes, path, function(count)
+					conv.activity:SetTitle('Scanning... ' .. count .. ' items')
+				end)
+				conv.busy = false
+				convBusy(false)
+				if window.unloaded then return end
+				if not ok then
+					toast('Scan failed', clip(tostring(groups), 70))
+					return
+				end
+				if #groups == 0 then
+					toast('Nothing to convert', 'This folder has no files to convert')
+					return
+				end
+				reviewConvert(groups, info, 'Save .rbxm', string.format('%s  \u{2022}  %d files', clip(name, 30), info.files),
+					function(mapping) runConversion(path, false, name, mapping, tree) end)
+			end)
+		end
+
+		convRow = function(index)
+			local perPage = math.clamp(Settings.rowsPerPage, 1, MAX_ROWS)
+			local entry = conv.entries[(conv.pageIndex - 1) * perPage + index]
+			if not entry then return end
+
+			if entry.isDir then
+				table.insert(conv.stack, entry.path)
+				conv.pageIndex = 1
+				convRefresh(true)
+				return
+			end
+
+			local _, ext = splitName(entry.name)
+			if ext == 'rbxm' or ext == 'rbxmx' then
+				window:Load(entry.path)
+				return
+			end
+
+			local key, stem, category = fileTypeOf(entry.name)
+			task.spawn(function()
+				local lines = {'Type: ' .. KIND_LABELS[category]}
+				local ok, data = pcall(readfile, entry.path)
+				if ok and type(data) == 'string' then
+					table.insert(lines, string.format('Size: %d bytes', #data))
+					if category ~= 'binary' and category ~= 'model' and not looksBinary(data) then
+						table.insert(lines, '')
+						table.insert(lines, sourcePreview(cleanText(data)))
+					end
+				end
+				if window.unloaded then return end
+				local options = {}
+				if category ~= 'model' then
+					table.insert(options, {text = 'Convert', style = 'primary', callback = function()
+						task.wait(0.15)
+						reviewConvert({{key = key, category = category, count = 1, examples = {entry.name}}}, nil,
+							'Convert file', clip(entry.name, 40),
+							function(mapping) runConversion(entry.path, true, stem, mapping) end)
+					end})
+				end
+				table.insert(options, {text = 'Cancel'})
+				window:Popup({
+					title = clip(entry.name, 60),
+					subtitle = KIND_LABELS[category],
+					content = table.concat(lines, '\n'),
+					icon = FILE_ICONS[category] or 'file',
+					options = options,
+				})
+			end)
+		end
+
+		-- ---------------------------------------------------------------- download: loaded folder -> real files
+
+		function W:ExportNode(node, b)
+			if not (writefile and makefolder and isfolder) then
+				toast('Missing file functions', 'Needs writefile, makefolder and isfolder')
+				return
+			end
+			if conv.busy then
+				toast('Already working', 'Wait for the current job to finish')
+				return
+			end
+
+			local counts, unsupported, folders = scanExport(node)
+			local work, rows, total = {}, {}, 0
+			for _, class in EXPORT_ORDER do
+				local count = counts[class]
+				if count then
+					total += count
+					work[class] = currentExport(class)
+					table.insert(rows, {
+						key = class, icon = if SCRIPT_CLASSES[class] then 'file-code' else 'braces',
+						title = string.format('%s  \u{2022}  %d', class, count),
+						prompt = string.format('Choose the file type that %s items are saved as.', class),
+						choices = EXPORT_CHOICES[class],
+					})
+				end
+			end
+			if total == 0 then
+				toast('Nothing to save', 'No scripts or values inside this item')
+				return
+			end
+
+			local notes = {}
+			if folders > 0 then
+				table.insert(notes, {
+					title = 'Folders', icon = 'folder',
+					description = string.format('%d folders are created to keep the structure', folders),
+				})
+			end
+			local skippedParts = {}
+			for class, count in unsupported do table.insert(skippedParts, count .. ' ' .. class) end
+			if #skippedParts > 0 then
+				table.sort(skippedParts)
+				table.insert(notes, {
+					title = 'Not saved', icon = 'triangle-alert',
+					description = clip(table.concat(skippedParts, ', '), 90) .. '. Only scripts and values can be saved as files.',
+				})
+			end
+
+			local function perform(map)
+				conv.busy = true
+				browserBusy(b, true, 'Saving files...')
+				task.spawn(function()
+					local ok, result = pcall(function()
+						ensureFolder()
+						local base = SAVE_FOLDER .. '/' .. fileSafe(node.Name)
+						local rootDir, attempt = base, 1
+						while isfolder(rootDir) do
+							attempt += 1
+							rootDir = base .. '_' .. attempt
+						end
+						local stats = exportNodeFiles(node, rootDir, map, function(done)
+							b.activity:SetTitle('Saving... ' .. done .. ' files')
+						end)
+						if stats.written == 0 then error('Nothing could be saved as a file', 0) end
+						return {dir = rootDir, stats = stats}
+					end)
+
+					conv.busy = false
+					browserBusy(b, false)
+					if window.unloaded then return end
+
+					if not ok then
+						toast('Save failed', clip(tostring(result), 70))
+						return
+					end
+
+					local stats = result.stats
+					local lines = {
+						'Saved to: ' .. result.dir,
+						string.format('Files: %d, folders: %d', stats.written, stats.folders),
+					}
+					if stats.skippedCount > 0 then table.insert(lines, 'Skipped: ' .. skippedSummary(stats)) end
+					window:Popup({
+						title = 'Saved as files',
+						subtitle = clip(node.Name, 40),
+						content = table.concat(lines, '\n'),
+						icon = 'check',
+						options = {
+							{text = 'Done'},
+							{text = 'Show in Files', style = 'primary', callback = function()
+								local stack, built = {''}, ''
+								for part in result.dir:gmatch('[^/]+') do
+									built = if built == '' then part else built .. '/' .. part
+									table.insert(stack, built)
+								end
+								conv.stack, conv.pageIndex = stack, 1
+								window:SelectTab(filesPage)
+								convRefresh(true)
+							end},
+						},
+					})
+				end)
+			end
+
+			showReview({
+				title = 'Save as files', subtitle = clip(node.Name, 40), icon = 'folder-open', confirmText = 'Save',
+				rows = rows, notes = notes,
+				get = function(row) return work[row.key] end,
+				set = function(row, value) work[row.key] = value end,
+				choicesFor = function(row) return row.choices end,
+				describe = function(_, choice)
+					return if choice == 'No extension' then 'Saved with no file extension' else 'Saved as ' .. choice .. ' files'
+				end,
+				onConfirm = function()
+					for class, value in work do Settings.exportMap[class] = value end
+					saveSettings()
+					perform(work)
+				end,
+			})
+		end
+
+		-- ---------------------------------------------------------------- Settings page
+
+		local settingControls = {}
+
+		local function addChoiceSetting(key, name, icon, description, suffix, apply)
+			local choices = CHOICES[key]
+			local function label() return name .. ': ' .. tostring(Settings[key]) .. (suffix or '') end
+			local button
+			button = Button_(settingsPage, {
+				name = label(), icon = icon, description = description,
+				callback = function()
+					local index = table.find(choices, Settings[key]) or 0
+					Settings[key] = choices[index % #choices + 1]
+					button:SetText(label())
+					if apply then apply(Settings[key]) end
+					saveSettings()
+				end,
+			})
+			table.insert(settingControls, {update = function()
+				button:SetText(label())
+				if apply then apply(Settings[key]) end
+			end})
+		end
+
+		local function addToggleSetting(key, name, icon, description, apply)
+			local toggle = Toggle_(settingsPage, {
+				name = name, icon = icon, value = Settings[key], description = description,
+				callback = function(value)
+					Settings[key] = value
+					if apply then apply(value) end
+					saveSettings()
+				end,
+			})
+			table.insert(settingControls, {update = function()
+				toggle.value = Settings[key]
+				Switch.animate(renderer, toggle)
+				if apply then apply(Settings[key]) end
+			end})
+		end
+
+		Heading_(settingsPage, 'Viewer', 'image')
+		addToggleSetting('autoRemoveSpawns', 'Auto-remove spawns', 'timer',
+			'Spawned previews are removed automatically.', function(value) autoRemove = value end)
+		addChoiceSetting('spawnLifetime', 'Spawn lifetime', 'timer',
+			'How long a spawned preview stays before it is removed. Tap to cycle.', 's', function(value) SPAWN_LIFETIME = value end)
+
+		Heading_(settingsPage, 'Files tab', 'folder-open')
+		addChoiceSetting('rowsPerPage', 'Rows per page', 'list', 'How many files and folders are shown at once. Tap to cycle.')
+		addToggleSetting('includeHidden', 'Show hidden files', 'eye',
+			'Files and folders that start with a dot. Also used when converting.')
+
+		Heading_(settingsPage, 'Conversion', 'package')
+		Text_(settingsPage, {
+			name = '',
+			text = '\u{2022} Save .rbxm and Download as files ask what each file type becomes in a popup\n'
+				.. '\u{2022} Your last choices are remembered for next time',
+		})
+		Button_(settingsPage, {name = 'Forget remembered choices', icon = 'refresh-cw', callback = function()
+			Settings.convertMap, Settings.exportMap = {}, {}
+			saveSettings()
+			if window.convRefresh then window.convRefresh(false) end
+			toast('Choices cleared', 'You will be asked again next time', 'check')
+		end})
+
+		Button_(settingsPage, {name = 'Reset to defaults', icon = 'refresh-cw', callback = function()
+			for key, value in DEFAULT_SETTINGS do Settings[key] = value end
+			Settings.convertMap, Settings.exportMap = {}, {}
+			for _, control in settingControls do control.update() end
+			saveSettings()
+			if window.convRefresh then window.convRefresh(false) end
+			toast('Settings reset', nil, 'check')
+		end})
+
+		Text_(settingsPage, {
+			name = '',
+			text = '\u{2022} Settings are saved to ' .. SETTINGS_FILE,
+		})
+
+		window.convRefresh = convRefresh
+	end
+	installConversion()
+end
+
 function W:SelectTab(tab)
 	if self.unloaded or not tab or not tab.tabPage or tab == self.selectedTab then return end
 	local previous = self.selectedTab
@@ -1840,16 +3083,32 @@ function W:SelectTab(tab)
 	for _, other in tabs do
 		NavItem.applyVisual(other, tabStates[if other == tab then 'selected' else 'unselected'], Styles.Page.tween.select)
 	end
-	Page.spinGradients(tab)
+	if tab.topbarItem then Page.spinGradients(tab) end
 	if tag then Pill.setShown(tag, tab == page, true) end
-	if tab == loaderPage then browserRefresh(loaderBrowser, false) end
+	window.settingsAction.setLit(tab == window.settingsPage)
+	if tab == loaderPage and window.convRefresh then window.convRefresh(false) end
+end
+
+do
+	local settingsReturn = page
+	function W:ToggleSettings()
+		if self.unloaded or self.hidden or self.animating then return end
+		if self.selectedTab == window.settingsPage then
+			local back = settingsReturn
+			if not back or not back.tabPage then back = page end
+			self:SelectTab(back)
+		else
+			settingsReturn = self.selectedTab
+			self:SelectTab(window.settingsPage)
+		end
+	end
 end
 
 page.placeholder = 'Enter a Roblox asset ID'
 
 for _, tab in tabs do wireTab(tab) end
 
-browserRefresh(loaderBrowser, false)
+if window.convRefresh then window.convRefresh(false) end
 
 
 do
@@ -1957,6 +3216,9 @@ function W:_revealAll(step)
 			for _, el in tab.elements do el:_setShown(true, false) end
 		end
 	end
+	if window.settingsPage ~= selected then
+		for _, el in window.settingsPage.elements do el:_setShown(true, false) end
+	end
 	for index, el in ipairs(selected.elements) do
 		el:_setShown(true, true)
 		if step and index <= 14 then task.wait(step) end
@@ -1968,6 +3230,7 @@ function W:_hideAll()
 	for _, tab in tabs do
 		for _, el in tab.elements do el:_setShown(false, tab == selected) end
 	end
+	for _, el in window.settingsPage.elements do el:_setShown(false, window.settingsPage == selected) end
 end
 
 function W:_clampedPosition(position)
@@ -1995,6 +3258,7 @@ function W:_revealChrome(info)
 	if self.subtitle then Animator.play(self.subtitle, info, {TextTransparency = 0.7}) end
 	IconButton.fade(closeAction, 'rest')
 	IconButton.fade(minimiseAction, 'rest')
+	window.settingsAction.setLit(self.selectedTab == window.settingsPage)
 	if tag then Pill.setShown(tag, self.selectedTab == page, true) end
 	for _, tab in tabs do
 		tab.topbarItem.Visible = true
@@ -2063,6 +3327,7 @@ function W:Hide()
 	if self.topbarIcon then Animator.play(self.topbarIcon, fast, {ImageTransparency = 1}) end
 	Animator.play(closeAction.iconLabel, fast, {ImageTransparency = 1})
 	Animator.play(minimiseAction.iconLabel, fast, {ImageTransparency = 1})
+	Animator.play(window.settingsAction.iconLabel, fast, {ImageTransparency = 1})
 	if tag then Pill.setShown(tag, false, true) end
 	for _, tab in tabs do NavItem.applyVisual(tab, tabStates.hidden, fast) end
 	self:_hideAll()
@@ -2176,6 +3441,7 @@ function W:Close()
 	if self.topbarIcon then Animator.play(self.topbarIcon, quick, {ImageTransparency = 1}) end
 	Animator.play(closeAction.iconLabel, quick, {ImageTransparency = 1})
 	Animator.play(minimiseAction.iconLabel, quick, {ImageTransparency = 1})
+	Animator.play(window.settingsAction.iconLabel, quick, {ImageTransparency = 1})
 	Animator.play(self.main, Animator.presets.ExpoInOut_0_35, {
 		Size = UDim2.fromOffset(self.main.Size.X.Offset, 0), BackgroundTransparency = 1,
 	})
